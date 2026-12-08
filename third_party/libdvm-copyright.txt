@@ -1,0 +1,1 @@
+Copyright fincs, devkitPro (SPDX-FileCopyrightText from libdvm source). See libdvm-COPYING.

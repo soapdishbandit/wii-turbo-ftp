@@ -1,0 +1,4 @@
+# Copy to SD:/apps/skynet-turbo-ftp-v02/clients.txt
+# One trusted client IPv4 address per line; up to 16. No wildcards.
+# Replace this example with your own computer IP.
+192.0.2.10

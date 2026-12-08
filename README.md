@@ -1,0 +1,45 @@
+# Wii Turbo FTP — Project 80
+
+High-speed wired FTP for Nintendo Wii homebrew, derived from Mitchell Vizensky's [libwiieth](https://github.com/hotdog-face/libwiieth).
+
+**Status:** community-testing release candidate. The personal v1.0.0 passed hardware validation. This public RC removes a local game-specific disk warmup and builds successfully, but has not been hardware-tested. Independent review and community testing are welcome. A prebuilt Homebrew Channel package is available under Releases; use disposable test files and backups.
+
+## Why Project 80?
+I wanted a convenient way to transfer my own game backups over my existing wired home network, without unplugging the Wii’s USB hard drive and attaching it to my computer each time. A Wii-compatible Ethernet adapter seemed like the solution, but existing FTP transfer speeds were disappointingly slow. That practical frustration became Project 80: targeting sustained 80 Mbps (10 MB/s) PC-to-Wii file transfers.
+
+## Measured performance (personal v1.0.0, December 7, 2026)
+
+Apple A1277 (ASIX AX88772, 0b95:7720), 100 Mbps full duplex, original Wii, FAT32 USB HDD with auxiliary power, FAT32 SD, wired Windows client. Decimal MB/s.
+
+| Storage | PC to Wii | Wii to PC |
+|---|---:|---:|
+| USB HDD, four 256 MiB pairs | 10.151 average | 8.784 average |
+| SD, one 256 MiB pair | 8.219 | 9.944 |
+
+All five SHA-256 comparisons matched; no reported Ethernet RX errors, USB removals or storage read errors. 2.5 GiB total transferred; test files removed and free space recovered. Not a universal speed guarantee or claim of a world record.
+
+## Features
+- SD and FAT32 USB storage, live transfer dashboard and free-space reporting.
+- Direct ASIX USB Ethernet driver and lwIP; buffered storage I/O and adaptive RX scheduling.
+- Temporary native network configuration handoff and restoration, with no persistent profile writes.
+- Manual A startup; HOME/START safe shutdown.
+- Client IPv4 allowlist. This is not password authentication; FTP is plaintext. Trusted isolated LAN only. Never expose to the internet.
+
+## Performance setup
+For best performance, enable IEEE 802.3x Ethernet flow control (pause frames) on the relevant wired switch ports if supported. Verify 100 Mbps full duplex. Results depend on the adapter, switch, client and storage; flow control is a tuning recommendation, not a universal requirement or a guarantee.
+
+## Build and installation (experimental)
+See BUILD.md. Download the release ZIP and extract its apps folder to the SD card root. Alternatively build from source and copy the resulting wiieth-turboftp.dol as boot.dol along with meta.xml, icon.png and clients.example.txt into apps/skynet-turbo-ftp-v02. Copy clients.example.txt to clients.txt in apps/skynet-turbo-ftp-v02 and replace the documentation example address with your trusted computer's actual IPv4 address. Missing or malformed configuration disables FTP. The tested wired-to-wireless handoff requires one selected, tested wired profile and exactly one existing tested wireless profile; ambiguous configurations fail closed. An already selected wireless profile has a separate no-op path, not broadly hardware-tested. Launch via HBC with IOS58/AHB access, press A, connect to displayed IP on port 21 in passive binary mode. SITE XSIZE followed by byte count supplies an expected upload size for progress percentage and ETA. Keep backups; don't unplug during I/O. Restart the Wii after any shutdown warning.
+
+Only one adapter/console/storage combination has been validated for the personal release. Other adapters, SD-only operation and profile configurations need testing. FAT32 individual file size limit applies.
+
+## Credits and development disclosure
+Jeremy B. (soapdishbandit) — project creator/maintainer, requirements, direction, extensive hands-on testing on original hardware, repeated launch and transfer cycles, performance observations and validation. ChatGPT (OpenAI) — AI-assisted implementation and the substantial code changes, debugging, optimization, build scripts and documentation, directed and tested by Jeremy. This is a heavily AI-assisted project; human hardware testing is not a substitute for independent source review.
+
+- Mitchell Vizensky (hotdog-face): original libwiieth and WIIZARD project; Ethernet driver and networking foundation.
+- Extrems and libogc2 contributors, including Sven Peter, Michael Wiedenbauer (shagkur), Dave Murphy (WinterMute), tueidj, rodries and Tantric: underlying libraries and original USB mass-storage implementation. Modified storage driver retains its original notice.
+- lwIP contributors: TCP/IP stack.
+- devkitPro contributors: development toolchain.
+- WiiXplorer/FTPii contributors: inspiration and native-network comparison tool, not a claim that their FTP source was reused.
+
+See LICENSE, lwip/COPYING and third_party for existing notices. Experimental SITE tuning commands remain in the code; avoid using them outside controlled testing. The binary ZIP includes additional linked-library notices and the release includes pinned dependency sources. This is a practical notice review, not a legal certification. See BUILD.md and PUBLIC-RELEASE-GATE.md. No endorsement by upstream developers implied.
