@@ -4,6 +4,13 @@ High-speed wired FTP for Nintendo Wii homebrew, derived from Mitchell Vizensky's
 
 **Status:** community-testing release candidate. The personal v1.0.0 passed hardware validation. This public RC removes a local game-specific disk warmup and builds successfully, but has not been hardware-tested. Independent review and community testing are welcome. A prebuilt Homebrew Channel package is available under Releases; use disposable test files and backups.
 
+## Hardware requirements — wired Ethernet only
+
+**A compatible Wii USB-to-Ethernet (LAN) adapter is required. Wii Turbo FTP does not transfer files over the Wii's built-in Wi-Fi.** The PC and Wii must be reachable on the same trusted local network, with the Wii connected via Ethernet. A wired PC connection is recommended for maximum throughput.
+
+- Tested adapter: Apple A1277, ASIX AX88772 (USB VID:PID `0b95:7720`). Other adapters, including the official Wii LAN adapter, need community validation; not every USB Ethernet chipset is supported.
+- An existing tested wireless network profile may be needed for the temporary native-network handoff. This does **not** mean FTP traffic travels over Wi-Fi.
+
 ## Why Project 80?
 I wanted a convenient way to transfer my own game backups over my existing wired home network, without unplugging the Wii’s USB hard drive and attaching it to my computer each time. A Wii-compatible Ethernet adapter seemed like the solution, but existing FTP transfer speeds were disappointingly slow. That practical frustration became Project 80: targeting sustained 80 Mbps (10 MB/s) PC-to-Wii file transfers.
 
@@ -32,6 +39,19 @@ For best performance, enable IEEE 802.3x Ethernet flow control (pause frames) on
 See BUILD.md. Download the release ZIP and extract its apps folder to the SD card root. Alternatively build from source and copy the resulting wiieth-turboftp.dol as boot.dol along with meta.xml, icon.png and clients.example.txt into apps/skynet-turbo-ftp-v02. Copy clients.example.txt to clients.txt in apps/skynet-turbo-ftp-v02 and replace the documentation example address with your trusted computer's actual IPv4 address. Missing or malformed configuration disables FTP. The tested wired-to-wireless handoff requires one selected, tested wired profile and exactly one existing tested wireless profile; ambiguous configurations fail closed. An already selected wireless profile has a separate no-op path, not broadly hardware-tested. Launch via HBC with IOS58/AHB access, press A, connect to displayed IP on port 21 in passive binary mode. SITE XSIZE followed by byte count supplies an expected upload size for progress percentage and ETA. Keep backups; don't unplug during I/O. Restart the Wii after any shutdown warning.
 
 Only one adapter/console/storage combination has been validated for the personal release. Other adapters, SD-only operation and profile configurations need testing. FAT32 individual file size limit applies.
+
+## Roadmap: Wii Turbo FTP Manager (planned PC companion)
+
+A separate desktop companion application is planned to make transferring personally owned Wii and GameCube backups easier. An early private prototype exists; the public companion app is not included in this release.
+
+Planned features:
+- Browse local backups and queue transfers to the Wii's SD card or USB drive.
+- Convert Dolphin RVZ images to ISO using DolphinTool; convert supported Wii images to WBFS when appropriate using a compatible conversion utility.
+- Automatically stage files in compatible folder layouts, with FAT32-aware size checks and split WBFS support where needed.
+- Show conversion and transfer progress, estimated time remaining, and optional SHA-256 verification.
+- Simplify connection setup and avoid unplugging the Wii's storage for routine transfers.
+
+These are roadmap goals, not features of the currently downloadable Wii app. No game files will be distributed.
 
 ## Credits and development disclosure
 Jeremy B. (soapdishbandit) — project creator/maintainer, requirements, direction, extensive hands-on testing on original hardware, repeated launch and transfer cycles, performance observations and validation. ChatGPT (OpenAI) — AI-assisted implementation and the substantial code changes, debugging, optimization, build scripts and documentation, directed and tested by Jeremy. This is a heavily AI-assisted project; human hardware testing is not a substitute for independent source review.
