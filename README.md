@@ -53,6 +53,10 @@ Planned features:
 
 These are roadmap goals, not features of the currently downloadable Wii app. No game files will be distributed.
 
+## Support the project
+
+Wii Turbo FTP is free and open source. If you find it useful and would like to support future development, hardware testing, or the planned desktop companion, [buy me a coffee](https://buymeacoffee.com/soapdishbandit). Contributions are entirely optional; no features are locked behind payments. Thank you!
+
 ## Credits and development disclosure
 Jeremy B. (soapdishbandit) — project creator/maintainer, requirements, direction, extensive hands-on testing on original hardware, repeated launch and transfer cycles, performance observations and validation. ChatGPT (OpenAI) — AI-assisted implementation and the substantial code changes, debugging, optimization, build scripts and documentation, directed and tested by Jeremy. This is a heavily AI-assisted project; human hardware testing is not a substitute for independent source review.
 

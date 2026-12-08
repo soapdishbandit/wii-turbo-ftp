@@ -17,3 +17,5 @@ Installation: download the HBC ZIP, extract to SD, copy clients.example.txt to c
 Heavily AI-assisted: Jeremy B. (soapdishbandit) directed the project and performed extensive real-hardware testing; ChatGPT implemented the code changes. Original libwiieth by Mitchell Vizensky, plus lwIP, libogc2/libfat and devkitPro contributors credited in README. No affiliation or endorsement implied.
 
 **Future companion app:** Wii Turbo FTP Manager is planned as a separate desktop utility for selecting and queuing personal game backups, converting RVZ to ISO and supported Wii images to WBFS, staging compatible folder layouts, showing transfer progress and optionally verifying checksums. It is not included in this release.
+
+**Optional support:** [Buy Jeremy B. (soapdishbandit) a coffee](https://buymeacoffee.com/soapdishbandit). Wii Turbo FTP remains free and open source.
