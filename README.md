@@ -11,6 +11,8 @@ High-speed wired FTP for Nintendo Wii homebrew, derived from Mitchell Vizensky's
 - Tested adapter: Apple A1277, ASIX AX88772 (USB VID:PID `0b95:7720`). Other adapters, including the official Wii LAN adapter, need community validation; not every USB Ethernet chipset is supported.
 - An existing tested wireless network profile may be needed for the temporary native-network handoff. This does **not** mean FTP traffic travels over Wi-Fi.
 
+**USB power matters:** The Wii may not reliably power both a USB-to-Ethernet adapter and a bus-powered USB hard drive simultaneously. Our tested setup needed supplemental HDD power. Prefer a self-powered HDD/enclosure with its own AC adapter, or a suitable externally powered USB solution that supplies the drive without backfeeding power into the Wii. An ordinary unpowered USB splitter does not provide additional power. If you experience disconnections, mount failures or unstable transfers, check the power supply before troubleshooting software. A separate power supply is not necessary for an HDD that already has adequate independent power.
+
 ## Why Project 80?
 I wanted a convenient way to transfer my own game backups over my existing wired home network, without unplugging the Wii’s USB hard drive and attaching it to my computer each time. A Wii-compatible Ethernet adapter seemed like the solution, but existing FTP transfer speeds were disappointingly slow. That practical frustration became Project 80: targeting sustained 80 Mbps (10 MB/s) PC-to-Wii file transfers.
 
