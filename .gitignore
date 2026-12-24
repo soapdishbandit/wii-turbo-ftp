@@ -4,3 +4,11 @@ lib/
 *.elf
 *.map
 .DS_Store
+
+# Local configuration and diagnostic artifacts
+clients.txt
+clients.txt.bak.*
+*.log
+*.tmp
+__pycache__/
+*.pyc

@@ -1,4 +1,6 @@
-# Copy to SD:/apps/skynet-turbo-ftp-v02/clients.txt
-# One trusted client IPv4 address per line; up to 16. No wildcards.
-# Replace this example with your own computer IP.
+# Copy as clients.txt beside the boot.dol you launch (SD or USB).
+# One trusted IPv4 address or CIDR subnet per line; up to 16 rules.
+# No wildcards or /0. Replace the example with your trusted client IP.
 192.0.2.10
+# Or replace it with your own trusted LAN subnet:
+# 192.168.1.0/24

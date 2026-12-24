@@ -52,24 +52,15 @@ static unsigned last_mem2;
 static bool mem2_ready(void){return mem2_buf!=NULL&&SYS_IsDMAAddress(mem2_buf,32)&&SYS_IsDMAAddress(mem2_buf+2*BUFSIZE-32,32);}
 static unsigned passive_port=50000;
 static unsigned int turbo_last_peer;
-#define CLIENT_CONFIG "sd:/apps/skynet-turbo-ftp-v02/clients.txt"
-static unsigned int allowed[16];static unsigned allowed_count;
-static int allow_peer(unsigned int a){for(unsigned i=0;i<allowed_count;i++)if(a==allowed[i])return 1;return 0;}
-static bool load_clients(void){
-    FILE *f=fopen(CLIENT_CONFIG,"r");if(!f)return false;
-    char line[128];bool ok=true;allowed_count=0;
-    while(fgets(line,sizeof line,f)){
-        if(!strchr(line,'\n')&&!feof(f)){ok=false;break;}
-        char *q=strchr(line,'#');if(q)*q=0;q=line;while(isspace((unsigned char)*q))q++;
-        if(!*q)continue;
-        unsigned a,b,c,d;char extra;
-        if(sscanf(q,"%u.%u.%u.%u %c",&a,&b,&c,&d,&extra)!=4||a>255||b>255||c>255||d>255||a==0||a>=224||allowed_count==16){ok=false;break;}
-        unsigned addr=htonl((a<<24)|(b<<16)|(c<<8)|d);if(!allow_peer(addr))allowed[allowed_count++]=addr;
-    }
-    if(ferror(f))ok=false;
+#include "client_editor.h"
+static client_allowlist allowed;
+static int allow_peer(unsigned int a){return client_allowlist_matches(&allowed,ntohl(a));}
+static bool load_clients(const char *path){
+    allowed.count=0;
+    FILE *f=fopen(path,"rb");if(!f)return false;
+    bool ok=client_allowlist_load(&allowed,f);
     fclose(f);
-    if(!ok)allowed_count=0;
-    return ok&&allowed_count>0;
+    return ok;
 }
 static void video_init(void) {
     VIDEO_Init(); GXRModeObj *m=VIDEO_GetPreferredMode(NULL);
@@ -77,6 +68,23 @@ static void video_init(void) {
     console_init(fb,20,20,m->fbWidth,m->xfbHeight,m->fbWidth*VI_DISPLAY_PIX_SZ);
     VIDEO_Configure(m);VIDEO_SetNextFramebuffer(fb);VIDEO_SetBlack(false);VIDEO_Flush();VIDEO_WaitVSync();
 }
+#ifdef TURBO_DHCP_DIAG
+extern void asix_diag_compat(int);
+extern void wiieth_dhcp_diag(char *,int);
+extern void wiieth_dhcp_diag_stop(void);
+extern void turbo_rx_diag(char *,int);
+static int diag_compat_mode;
+static void diag_snapshot(FILE *f,unsigned seconds){
+    char status[384],frames[256],dhcp[256],tx[256];
+    wiieth_status(status,sizeof status);
+    turbo_rx_diag(frames,sizeof frames);
+    wiieth_dhcp_diag(dhcp,sizeof dhcp);
+    asix_queue_stats(tx,sizeof tx);
+    printf("  %us: %s\n",seconds,dhcp);
+    printf("  RX %s\n",frames);
+    if(f){fprintf(f,"[%us] %s\n%s\n%s\n%s\n",seconds,status,dhcp,frames,tx);fflush(f);}
+}
+#endif
 static int quit_pressed(void) {
     WPAD_ScanPads();PAD_ScanPads();
     return (WPAD_ButtonsDown(0)&WPAD_BUTTON_HOME)||(PAD_ButtonsDown(0)&PAD_BUTTON_START);
@@ -225,7 +233,7 @@ static void refresh_dashboard_space(const char *v){
 static void dashboard(void){
     printf("\x1b[2J\x1b[0;0H");dashboard_ready=true;
     dash_line(0,"  " UI_GREEN "WII TURBO FTP" UI_WHITE);
-    dash_line(1,"  v1.0.0-public-rc1 | %s",ram_lab==2?"RAM NCD Handoff Lab":ram_lab==1?"RAM USB Timeline Lab":"Ready");
+    dash_line(1,"  v1.0.0-public-rc1-cidr2 | %s",ram_lab==2?"RAM NCD Handoff Lab":ram_lab==1?"RAM USB Timeline Lab":"Ready");
     dash_line(2,"  ----------------------------------------------");
     dash_sd_space();
     dash_space();
@@ -1240,14 +1248,24 @@ static bool trace_write(DISC_INTERFACE *d,sec_t lba,sec_t count,const void *buf)
 static bool trace_flush(DISC_INTERFACE *d){u64 t=gettime();bool ok=__io_usbstorage.flush(&__io_usbstorage);fs_prof.flush_us+=ticks_to_microsecs(gettime()-t);++fs_prof.flushes;return ok;}
 static bool trace_shutdown(DISC_INTERFACE *d){return __io_usbstorage.shutdown(&__io_usbstorage);}
 static bool trace_erase(DISC_INTERFACE *d,sec_t a,sec_t n){return false;}
-int main(void){
+int main(int argc,char **argv){
+    char client_path[PATHLEN];
+    bool client_path_ok=argc>0&&argv&&client_config_path(client_path,sizeof client_path,argv[0]);
     video_init();WPAD_Init();PAD_Init();
-    printf("\n  ================================\n  " UI_GREEN "WII TURBO FTP" UI_WHITE "\n  v1.0.0-public-rc1\n  ================================\n");
+    printf("\n  ================================\n  " UI_GREEN "WII TURBO FTP" UI_WHITE "\n  v1.0.0-public-rc1-cidr2\n  ================================\n");
+#ifdef TURBO_DHCP_DIAG
+    printf("  DHCP DIAG 1 | A: Original RX framing\n  1/X: 772B legacy RX framing\n  HOME: Exit\n");
+#else
     printf("  A: Start FTP   B: Debug options\n  HOME: Exit\n");
+#endif
     for(;;){
         WPAD_ScanPads();PAD_ScanPads();
         u32 w=WPAD_ButtonsDown(0),g=PAD_ButtonsDown(0);
         if((w&WPAD_BUTTON_HOME)||(g&PAD_BUTTON_START))return 0;
+#ifdef TURBO_DHCP_DIAG
+        if((w&WPAD_BUTTON_1)||(g&PAD_BUTTON_X)){diag_compat_mode=1;break;}
+        if((w&WPAD_BUTTON_B)||(g&PAD_BUTTON_B))continue;
+#endif
         if((w&WPAD_BUTTON_B)||(g&PAD_BUTTON_B)){ui_debug=!ui_debug;printf("  Debug mode: %s\n",ui_debug?"ON":"OFF");if(ui_debug)printf("  1 / X: RAM USB timeline   2 / Y: RAM NCD handoff lab\n");}
         if(ui_debug&&((w&WPAD_BUTTON_1)||(g&PAD_BUTTON_X))){ram_lab=1;break;}
         if(ui_debug&&((w&WPAD_BUTTON_2)||(g&PAD_BUTTON_Y))){ram_lab=2;break;}
@@ -1278,7 +1296,9 @@ int main(void){
     printf("  SD card:     %s\n  USB storage: %s\n",sd_ok?UI_GREEN "READY" UI_WHITE:UI_YELLOW "UNAVAILABLE" UI_WHITE,usb_ok?UI_GREEN "READY" UI_WHITE:UI_YELLOW "UNAVAILABLE" UI_WHITE);
     printf("  Turbo engine: %s\n",usb_ok&&burst_fits(6144u*1024u,3)?UI_GREEN "ACTIVE" UI_WHITE:UI_YELLOW "UNAVAILABLE" UI_WHITE);
     if(!sd_ok&&!usb_ok){while(!quit_pressed())VIDEO_WaitVSync();return 0;}
-    if(!load_clients()){printf("  " UI_RED "No valid clients.txt; FTP disabled." UI_WHITE "\n  Configure SD:/apps/skynet-turbo-ftp-v02/clients.txt\n");while(!quit_pressed())VIDEO_WaitVSync();if(usb_ok)fatUnmount("usb");if(sd_ok)fatUnmount("sd");return 0;}
+    bool client_volume=client_path_ok&&(!strncmp(client_path,"sd:/",4)?sd_ok:usb_ok);
+    bool client_valid=client_volume&&load_clients(client_path);
+    if(!(ram_lab?client_valid:client_volume&&client_configure(&allowed,client_valid,client_path))){printf("  " UI_RED "FTP not started." UI_WHITE "\n  Launch from SD/USB; clients.txt must be beside boot.dol.\n");if(usb_ok)fatUnmount("usb");if(sd_ok)fatUnmount("sd");return 0;}
     if(ram_lab){
         if(!sd_ok||!fatUnmount("sd")){printf("  SD unmount failed; lab cancelled.\n");while(!quit_pressed())VIDEO_WaitVSync();return 0;}
         sd_ok=false;
@@ -1296,10 +1316,62 @@ int main(void){
     wiieth_set_log(log_line);wiieth_set_hostname("wii-turbo-ftp");
     asix_ownership_enable(1);
     lab_started=gettime();usb_timeline_poll();
+#ifdef TURBO_DHCP_DIAG
+    asix_diag_compat(diag_compat_mode);
+    char diag_path[PATHLEN];
+    FILE *df=NULL;
+    if(client_path_ok){
+        int n=snprintf(diag_path,sizeof diag_path,"%s",client_path);
+        if(n>11&&n<(int)sizeof diag_path){
+            diag_path[n-11]=0; // remove clients.txt
+            if(strlen(diag_path)+strlen("dhcp-diag.log")<sizeof diag_path){
+                strcat(diag_path,"dhcp-diag.log");
+                df=fopen(diag_path,"a");
+            }
+        }
+    }
+    if(df){fprintf(df,"\n=== DHCP DIAG 1 mode=%s IOS=%u ===\n",diag_compat_mode?"legacy":"original",IOS_GetVersion());fflush(df);}
+    else printf("  Cannot write diagnosis log; photograph screen.\n");
+#endif
     char msg[700];int started=wiieth_start(msg,sizeof msg)==0;
+#ifdef TURBO_DHCP_DIAG
+    if(df){fprintf(df,"adapter_start=%d %s\n",started,msg);fflush(df);}
+#endif
     if(started&&ram_lab==1){char diag[160];asix_ownership_diag(diag,sizeof diag);printf("  %s\n",diag);}
-    if(started){for(int i=0;i<200&&!ip&&!quit_pressed();i++){ip=wiieth_ip();usleep(100000);}}
-    if(!started||!ip){printf("  Ethernet initialization failed: %s\n",msg);while(!quit_pressed())VIDEO_WaitVSync();}
+#ifdef TURBO_DHCP_DIAG
+    int elapsed=0, cancel=0;
+    if(started){
+        for(;elapsed<600;elapsed++){
+            if(quit_pressed()){cancel=1;break;}
+            ip=wiieth_ip();
+            if(elapsed%50==0||ip)diag_snapshot(df,(unsigned)elapsed/10);
+            if(ip)break;
+            usleep(100000);
+        }
+        if(!ip)diag_snapshot(df,(unsigned)elapsed/10);
+    }
+    wiieth_dhcp_diag_stop();
+    if(df){fprintf(df,"result=%s ip=%08x\n",!started?"adapter_failed":ip?"bound":cancel?"cancelled":"DHCP_timeout",ip);fclose(df);}
+    if(!started||!ip){
+        printf("  %s\n",!started?"Adapter open/reset failed":cancel?"Cancelled":"Link/IP not ready: DHCP timeout");
+        printf("  Log: dhcp-diag.log. HOME: exit.\n");
+        if(!cancel)while(!quit_pressed())VIDEO_WaitVSync();
+    }
+#else
+    int cancel=0;
+    if(started){for(int i=0;i<200&&!ip;i++){
+        if(quit_pressed()){cancel=1;break;}
+        ip=wiieth_ip();if(!ip)usleep(100000);
+    }}
+    if(!started||!ip){
+        if(!started)printf("  Ethernet adapter initialization failed: %s\n",msg);
+        else if(!cancel){
+            char status[384];wiieth_status(status,sizeof status);
+            printf("  DHCP/IP timeout (20s): %s\n",status);
+        }
+        if(!cancel)while(!quit_pressed())VIDEO_WaitVSync();
+    }
+#endif
     else{
         snprintf(ipstr,sizeof ipstr,"%u.%u.%u.%u",ip>>24,(ip>>16)&255,(ip>>8)&255,ip&255);
         lwp_t t;if(LWP_CreateThread(&t,ftp_thread,NULL,NULL,48*1024,50)==0){
