@@ -23,6 +23,27 @@ static volatile unsigned mdio_errors, down_samples, down_events, up_events, rx_a
 static void (*sniff)(const unsigned char *frame, int len);
 static wiieth_log_fn log_fn;
 static const char *hostname = "wii";
+#ifdef TURBO_DHCP_DIAG
+#include "dhcp_diag_packet.h"
+static volatile unsigned diag_tx[9],diag_rx[9];
+static volatile int diag_active=1,diag_start_rc=-999;
+static void diag_count(volatile unsigned *counts,const u8 *f,unsigned n){
+    unsigned type=dhcp_diag_type(f,n);
+    if(type)++counts[type==255?0:type];
+}
+void wiieth_dhcp_diag(char *out,int size){
+    unsigned state=255,tries=0;
+    if(started){
+        LOCK_TCPIP_CORE();
+        struct dhcp *d=netif_dhcp_data(&nif);
+        if(d){state=d->state;tries=d->tries;}
+        UNLOCK_TCPIP_CORE();
+    }
+    snprintf(out,size,"start=%d state=%u tries=%u DISCOVER=%u OFFER=%u REQUEST=%u ACK=%u NAK=%u other=%u/%u",
+        diag_start_rc,state,tries,diag_tx[1],diag_rx[2],diag_tx[3],diag_rx[5],diag_rx[6],diag_tx[0],diag_rx[0]);
+}
+void wiieth_dhcp_diag_stop(void){diag_active=0;}
+#endif
 
 void wiieth_set_log(wiieth_log_fn fn) { log_fn = fn; }
 void wiieth_set_hostname(const char *name) { if (name && *name) hostname = name; }
@@ -46,6 +67,12 @@ void turbo_tx_direct(unsigned n){if(n<=2)tx_direct_mode=n;}
 void turbo_tx_direct_diag(char *out,int size){snprintf(out,size,"mode=%u short=%u chain=%u bytes=%u",tx_direct_mode,tx_direct_short,tx_direct_chain,tx_direct_bytes);}
 static err_t low_output(struct netif *n, struct pbuf *p) {
     static u8_t frame[1536] __attribute__((aligned(32)));
+#ifdef TURBO_DHCP_DIAG
+    if(diag_active && p->tot_len<=sizeof frame){
+        unsigned len=pbuf_copy_partial(p,frame,p->tot_len,0);
+        diag_count(diag_tx,frame,len);
+    }
+#endif
     // asix_send copies the payload before returning; no DMA buffer is borrowed.
     if (p->tot_len == p->len && p->len >= 60 && p->len <= 1514)
         return asix_send(p->payload, p->len) ? ERR_IF : ERR_OK;
@@ -83,6 +110,9 @@ static void rx_flush(void){
     ++rx_batch_calls;rx_batch_frames+=count;if(count>rx_batch_max)rx_batch_max=count;
 }
 static void rx(const u8 *frame, int len) {
+#ifdef TURBO_DHCP_DIAG
+    if(diag_active && len>0)diag_count(diag_rx,frame,(unsigned)len);
+#endif
     if (sniff) sniff(frame, len);
     unsigned batch=rx_core_batch;
     if(batch==1&&rx_pending_count)rx_flush();
@@ -185,7 +215,11 @@ int wiieth_start(char *msg, int size) {
     netif_add(&nif, IP4_ADDR_ANY4, IP4_ADDR_ANY4, IP4_ADDR_ANY4, NULL, nif_init, tcpip_input);
     netif_set_default(&nif);
     netif_set_up(&nif);
+#ifdef TURBO_DHCP_DIAG
+    diag_start_rc=dhcp_start(&nif);
+#else
     dhcp_start(&nif);
+#endif
     UNLOCK_TCPIP_CORE();
     asix_set_rx_flush(rx_flush);
     asix_start_rx(rx);

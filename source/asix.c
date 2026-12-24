@@ -109,6 +109,10 @@ static asix_rx_fn rx_fn;
 static void (*rx_flush_fn)(void);
 void asix_set_rx_flush(void (*fn)(void)){rx_flush_fn=fn;}
 static u16 dev_pid;
+#ifdef TURBO_DHCP_DIAG
+static int diag_compat;
+void asix_diag_compat(int mode){if(!opened)diag_compat=!!mode;}
+#endif
 static char steps[512];                      // every reset step's result, for asix_open's msg
 static int steps_n;
 static void step(const char *name, s32 r) {
@@ -239,6 +243,9 @@ int asix_open(char *msg, int size) {
             else { ep_out = ep->bEndpointAddress; maxpkt_out = ep->wMaxPacketSize; }
         }
     }
+#ifdef TURBO_DHCP_DIAG
+    unsigned dev_revision=dd.bcdDevice;
+#endif
     USB_FreeDescriptors(&dd);
     if (!ep_in || !ep_out) { ep_in = 0x82; ep_out = 0x03; }   // the AX88772 layout
 
@@ -248,6 +255,9 @@ int asix_open(char *msg, int size) {
     steps[0] = 0;
     step("open", r);
     step("handle", fd);
+#ifdef TURBO_DHCP_DIAG
+    step("bcdDevice", (int)dev_revision);
+#endif
     step("cfg", USB_SetConfiguration(fd, 1));
     r = ax_write(AX_CMD_WRITE_GPIOS, AX_GPIO_RSE | AX_GPIO_GPO_2 | AX_GPIO_GPO2EN, 0, 0, NULL);
     step("gpio", r);
@@ -290,7 +300,22 @@ int asix_open(char *msg, int size) {
     step("bmcr", asix_mdio_read(MII_BMCR));
     step("medium", ax_write(AX_CMD_WRITE_MEDIUM, AX_MEDIUM_FD | AX_MEDIUM_AC | AX_MEDIUM_RE |
                             AX_MEDIUM_PS, 0, 0, NULL));
-    step("rxon", ax_write(AX_CMD_WRITE_RX_CTL, AX_RX_CTL_SO | AX_RX_CTL_AB | AX_RX_CTL_MFB_16384, 0, 0, NULL));
+    u16 rx_ctl=AX_RX_CTL_SO | AX_RX_CTL_AB | AX_RX_CTL_MFB_16384;
+    // 772b B/C: bit 9 selects a different receive header; use the 4-byte format.
+    // Verified on bcdDevice 0002 (6s DHCP, no invalid frames).
+    if(dev_pid==0x772b
+#ifdef TURBO_DHCP_DIAG
+        && diag_compat
+#endif
+    )rx_ctl=0x0198;
+    step("rxctl",rx_ctl);
+    step("rxon",ax_write(AX_CMD_WRITE_RX_CTL,rx_ctl,0,0,NULL));
+#ifdef TURBO_DHCP_DIAG
+    u8 ctl[2]={0};
+    s32 ctl_rc=ax_read(0x0f,0,0,2,ctl);
+    step("rxread",ctl_rc);
+    step("rxactual",ctl[0]|ctl[1]<<8);
+#endif
     snprintf(msg, size, "pid %04x phy 0x%02x%s mac %02x:%02x:%02x:%02x:%02x:%02x ep in 0x%02x out 0x%02x/%u physid %04x;%s",
              dev_pid, phy_id, embd ? " (internal)" : "", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], ep_in, ep_out,
              maxpkt_out, asix_mdio_read(MII_PHYSID1) & 0xffff, steps);
