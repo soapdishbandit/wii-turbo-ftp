@@ -52,24 +52,15 @@ static unsigned last_mem2;
 static bool mem2_ready(void){return mem2_buf!=NULL&&SYS_IsDMAAddress(mem2_buf,32)&&SYS_IsDMAAddress(mem2_buf+2*BUFSIZE-32,32);}
 static unsigned passive_port=50000;
 static unsigned int turbo_last_peer;
-#define CLIENT_CONFIG "sd:/apps/skynet-turbo-ftp-v02/clients.txt"
-static unsigned int allowed[16];static unsigned allowed_count;
-static int allow_peer(unsigned int a){for(unsigned i=0;i<allowed_count;i++)if(a==allowed[i])return 1;return 0;}
-static bool load_clients(void){
-    FILE *f=fopen(CLIENT_CONFIG,"r");if(!f)return false;
-    char line[128];bool ok=true;allowed_count=0;
-    while(fgets(line,sizeof line,f)){
-        if(!strchr(line,'\n')&&!feof(f)){ok=false;break;}
-        char *q=strchr(line,'#');if(q)*q=0;q=line;while(isspace((unsigned char)*q))q++;
-        if(!*q)continue;
-        unsigned a,b,c,d;char extra;
-        if(sscanf(q,"%u.%u.%u.%u %c",&a,&b,&c,&d,&extra)!=4||a>255||b>255||c>255||d>255||a==0||a>=224||allowed_count==16){ok=false;break;}
-        unsigned addr=htonl((a<<24)|(b<<16)|(c<<8)|d);if(!allow_peer(addr))allowed[allowed_count++]=addr;
-    }
-    if(ferror(f))ok=false;
+#include "client_editor.h"
+static client_allowlist allowed;
+static int allow_peer(unsigned int a){return client_allowlist_matches(&allowed,ntohl(a));}
+static bool load_clients(const char *path){
+    allowed.count=0;
+    FILE *f=fopen(path,"rb");if(!f)return false;
+    bool ok=client_allowlist_load(&allowed,f);
     fclose(f);
-    if(!ok)allowed_count=0;
-    return ok&&allowed_count>0;
+    return ok;
 }
 static void video_init(void) {
     VIDEO_Init(); GXRModeObj *m=VIDEO_GetPreferredMode(NULL);
@@ -1240,7 +1231,9 @@ static bool trace_write(DISC_INTERFACE *d,sec_t lba,sec_t count,const void *buf)
 static bool trace_flush(DISC_INTERFACE *d){u64 t=gettime();bool ok=__io_usbstorage.flush(&__io_usbstorage);fs_prof.flush_us+=ticks_to_microsecs(gettime()-t);++fs_prof.flushes;return ok;}
 static bool trace_shutdown(DISC_INTERFACE *d){return __io_usbstorage.shutdown(&__io_usbstorage);}
 static bool trace_erase(DISC_INTERFACE *d,sec_t a,sec_t n){return false;}
-int main(void){
+int main(int argc,char **argv){
+    char client_path[PATHLEN];
+    bool client_path_ok=argc>0&&argv&&client_config_path(client_path,sizeof client_path,argv[0]);
     video_init();WPAD_Init();PAD_Init();
     printf("\n  ================================\n  " UI_GREEN "WII TURBO FTP" UI_WHITE "\n  v1.0.0-public-rc1\n  ================================\n");
     printf("  A: Start FTP   B: Debug options\n  HOME: Exit\n");
@@ -1278,7 +1271,9 @@ int main(void){
     printf("  SD card:     %s\n  USB storage: %s\n",sd_ok?UI_GREEN "READY" UI_WHITE:UI_YELLOW "UNAVAILABLE" UI_WHITE,usb_ok?UI_GREEN "READY" UI_WHITE:UI_YELLOW "UNAVAILABLE" UI_WHITE);
     printf("  Turbo engine: %s\n",usb_ok&&burst_fits(6144u*1024u,3)?UI_GREEN "ACTIVE" UI_WHITE:UI_YELLOW "UNAVAILABLE" UI_WHITE);
     if(!sd_ok&&!usb_ok){while(!quit_pressed())VIDEO_WaitVSync();return 0;}
-    if(!load_clients()){printf("  " UI_RED "No valid clients.txt; FTP disabled." UI_WHITE "\n  Configure SD:/apps/skynet-turbo-ftp-v02/clients.txt\n");while(!quit_pressed())VIDEO_WaitVSync();if(usb_ok)fatUnmount("usb");if(sd_ok)fatUnmount("sd");return 0;}
+    bool client_volume=client_path_ok&&(!strncmp(client_path,"sd:/",4)?sd_ok:usb_ok);
+    bool client_valid=client_volume&&load_clients(client_path);
+    if(!(ram_lab?client_valid:client_volume&&client_configure(&allowed,client_valid,client_path))){printf("  " UI_RED "FTP not started." UI_WHITE "\n  Launch from SD/USB; clients.txt must be beside boot.dol.\n");if(usb_ok)fatUnmount("usb");if(sd_ok)fatUnmount("sd");return 0;}
     if(ram_lab){
         if(!sd_ok||!fatUnmount("sd")){printf("  SD unmount failed; lab cancelled.\n");while(!quit_pressed())VIDEO_WaitVSync();return 0;}
         sd_ok=false;

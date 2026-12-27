@@ -4,3 +4,8 @@ lib/
 *.elf
 *.map
 .DS_Store
+
+# Local client configuration and backups
+clients.txt
+clients.txt.new
+clients.txt.bak.*
