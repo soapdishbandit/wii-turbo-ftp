@@ -290,7 +290,13 @@ int asix_open(char *msg, int size) {
     step("bmcr", asix_mdio_read(MII_BMCR));
     step("medium", ax_write(AX_CMD_WRITE_MEDIUM, AX_MEDIUM_FD | AX_MEDIUM_AC | AX_MEDIUM_RE |
                             AX_MEDIUM_PS, 0, 0, NULL));
-    step("rxon", ax_write(AX_CMD_WRITE_RX_CTL, AX_RX_CTL_SO | AX_RX_CTL_AB | AX_RX_CTL_MFB_16384, 0, 0, NULL));
+    // AX88772B/C PID 772b uses bit 9 for a different RX header format.
+    // Keep the four-byte header expected by the current receive parser.
+    // On bcdDevice 0002, 0x0198 resolved DHCP timeout and invalid RX headers.
+    u16 rx_ctl = dev_pid == 0x772b ? 0x0198 :
+        (AX_RX_CTL_SO | AX_RX_CTL_AB | AX_RX_CTL_MFB_16384);
+    step("rxctl", rx_ctl);
+    step("rxon", ax_write(AX_CMD_WRITE_RX_CTL, rx_ctl, 0, 0, NULL));
     snprintf(msg, size, "pid %04x phy 0x%02x%s mac %02x:%02x:%02x:%02x:%02x:%02x ep in 0x%02x out 0x%02x/%u physid %04x;%s",
              dev_pid, phy_id, embd ? " (internal)" : "", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], ep_in, ep_out,
              maxpkt_out, asix_mdio_read(MII_PHYSID1) & 0xffff, steps);

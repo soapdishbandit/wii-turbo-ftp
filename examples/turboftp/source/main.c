@@ -1298,8 +1298,19 @@ int main(void){
     lab_started=gettime();usb_timeline_poll();
     char msg[700];int started=wiieth_start(msg,sizeof msg)==0;
     if(started&&ram_lab==1){char diag[160];asix_ownership_diag(diag,sizeof diag);printf("  %s\n",diag);}
-    if(started){for(int i=0;i<200&&!ip&&!quit_pressed();i++){ip=wiieth_ip();usleep(100000);}}
-    if(!started||!ip){printf("  Ethernet initialization failed: %s\n",msg);while(!quit_pressed())VIDEO_WaitVSync();}
+    int cancel=0;
+    if(started){for(int i=0;i<200&&!ip;i++){
+        if(quit_pressed()){cancel=1;break;}
+        ip=wiieth_ip();if(!ip)usleep(100000);
+    }}
+    if(!started||!ip){
+        if(!started)printf("  Ethernet adapter initialization failed: %s\n",msg);
+        else if(!cancel){
+            char status[384];wiieth_status(status,sizeof status);
+            printf("  DHCP/IP timeout (20s): %s\n",status);
+        }
+        if(!cancel)while(!quit_pressed())VIDEO_WaitVSync();
+    }
     else{
         snprintf(ipstr,sizeof ipstr,"%u.%u.%u.%u",ip>>24,(ip>>16)&255,(ip>>8)&255,ip&255);
         lwp_t t;if(LWP_CreateThread(&t,ftp_thread,NULL,NULL,48*1024,50)==0){
