@@ -234,7 +234,7 @@ static void refresh_dashboard_space(const char *v){
 static void dashboard(void){
     printf("\x1b[2J\x1b[0;0H");dashboard_ready=true;
     dash_line(0,"  " UI_GREEN "WII TURBO FTP" UI_WHITE);
-    dash_line(1,"  v1.0.1 | %s",ram_lab==LAB_NONE?"RAM Lab: No Interface":ram_lab==LAB_PLACEHOLDER?"RAM Lab: Placeholder Wi-Fi":ram_lab==2?"RAM NCD Handoff Lab":ram_lab==1?"RAM USB Timeline Lab":"Ready");
+    dash_line(1,"  v1.1.0 | %s",ram_lab==LAB_NONE?"RAM Lab: No Interface":ram_lab==LAB_PLACEHOLDER?"RAM Lab: Placeholder Wi-Fi":ram_lab==2?"RAM NCD Handoff Lab":ram_lab==1?"RAM USB Timeline Lab":"Ready");
     dash_line(2,"  ----------------------------------------------");
     dash_sd_space();
     dash_space();
@@ -371,6 +371,59 @@ static int send_file_pipeline(int d, FILE *f, uint64_t *done) {
     LWP_SemDestroy(r.start);LWP_SemDestroy(r.done);
     return ok&&!stopping;
 }
+extern void turbo_write_rate_set(unsigned);
+extern void turbo_write_rate_diag(char *,int);
+extern int turbo_tx_depth(int);
+extern void turbo_txpipe_reset(void);
+extern void turbo_txpipe_diag(char *,int);
+/* Read-ahead for small sequential USB reads (FAT free-space searches read 4 KiB at a time).
+ * Holds one 128 KiB window. Any overlapping write drops it before and after the write. */
+#define RA_SECTORS 256u
+static u8 *ra_buf;static bool ra_on,ra_valid;static mutex_t ra_lock=LWP_MUTEX_NULL;
+static sec_t ra_first,ra_next;static unsigned ra_run,ra_fills,ra_hits,ra_drops;
+static void ra_init(void){
+    if(SYS_GetArena2Size()<2u*1024u*1024u||LWP_MutexInit(&ra_lock,false)!=0)return;
+    ra_buf=SYS_AllocArenaMem2Lo(RA_SECTORS*512u,32);ra_on=ra_buf!=NULL;
+}
+static void ra_enable(bool on){if(!ra_buf)return;LWP_MutexLock(ra_lock);ra_on=on;ra_valid=false;ra_run=0;LWP_MutexUnlock(ra_lock);}
+static void ra_drop(sec_t first,sec_t count){
+    if(!ra_buf)return;
+    LWP_MutexLock(ra_lock);
+    if(ra_valid&&first<ra_first+RA_SECTORS&&ra_first<first+count){ra_valid=false;++ra_drops;}
+    LWP_MutexUnlock(ra_lock);
+}
+/* Returns true only when the whole request was served from the window. */
+static bool ra_read(DISC_INTERFACE *disc,sec_t lba,sec_t count,void *buf){
+    if(!ra_buf)return false;
+    bool hit=false;
+    LWP_MutexLock(ra_lock);
+    if(ra_on&&count<=8&&disc->bytesPerSector==512){
+        ra_run=lba==ra_next?ra_run+1:0;ra_next=lba+count;
+        bool inside=ra_valid&&lba>=ra_first&&lba+count<=ra_first+RA_SECTORS;
+        if(!inside&&ra_run>=4&&lba+RA_SECTORS<=disc->numberOfSectors){
+            ra_valid=disc->readSectors(disc,lba,RA_SECTORS,ra_buf);ra_first=lba;
+            if(ra_valid){++ra_fills;inside=true;}
+        }
+        if(inside){memcpy(buf,ra_buf+(size_t)(lba-ra_first)*512u,(size_t)count*512u);++ra_hits;hit=true;}
+    }
+    LWP_MutexUnlock(ra_lock);
+    return hit;
+}
+/* Lab CPU meter: a lowest-priority thread adds up the time nothing else wanted. */
+static volatile int cpu_on;static volatile u64 cpu_idle,cpu_since;
+static void *cpu_meter(void *unused){
+    u64 last=gettime();
+    for(;;){
+        if(!cpu_on){usleep(50000);last=gettime();continue;}
+        u64 now=gettime(),d=now-last;last=now;
+        if(d<microsecs_to_ticks(3))cpu_idle+=d;
+    }
+    return NULL;
+}
+static void cpu_reset(void){cpu_idle=0;cpu_since=gettime();}
+/* Measured Dec 27, 2026: downloads need two sends queued in IOS; uploads do best with one,
+ * and with drive writes spread to 18 MB/s instead of full-speed bursts. */
+static unsigned tx_pipe_depth=2,up_tx_depth=1,up_rate=18000;
 static struct {u64 fill_us, wait_us, write_us, sector_us, sector_bytes, finish_us; unsigned jobs, calls, sector_calls, sector_max_us, write_max_us, errors; u64 slow_lba, slow_count, slow_before_bytes; unsigned over50,over100,over500;} storage_prof;
 static struct {u64 read_us,flush_us,other_max,offset,slow_read,slow_write,slow_flush;unsigned reads,flushes,slow_reads,slow_writes,slow_flushes;} fs_prof;
 static size_t usb_write_batch=USB_WRITE_BATCH;
@@ -750,7 +803,7 @@ static void client(int c,unsigned int peer) {
     unsigned contention=0;contention_active=0;turbo_contention_set(0);
     unsigned hdd_rxphase=2;rxphase_active=0;
     unsigned display=1;uint64_t expected_upload=0;
-    int pasv=-1,logged=0,binary=1;uint64_t rest=0;reply(c,220,"Wii Turbo FTP 1.0.1; LAN only");
+    int pasv=-1,logged=0,binary=1;uint64_t rest=0;reply(c,220,"Wii Turbo FTP 1.1.0; LAN only");
     while(!stopping) {
         turbo_rx_depth(2);
         int l=get_line(c,line,sizeof line);if(l==-2){reply(c,500,"Line too long");continue;}if(l<0)break;
@@ -916,6 +969,47 @@ static void client(int c,unsigned int peer) {
                 }
             }
             closefd(&d);reply(c,ok&&!stopping?226:426,"RAM test bytes=%u",(unsigned)done);continue;
+        }
+        if(!strcmp(line,"RETR")&&!strcmp(arg,"/ramtest-big")){
+            /* 128 MiB from the same MEM2 buffers and 5 MiB sends as a real USB download. */
+            const size_t chunk=5u*1024u*1024u;
+            if(!burst_ready()||burst_bytes<3*chunk){reply(c,451,"MEM2 arena unavailable");continue;}
+            memset(burst_buf,0x5a,3*chunk);
+            int d=open_data(c,&pasv,peer);if(d<0)continue;
+            size_t done=0,total=128u*1024u*1024u;int ok=1;unsigned i=0;
+            turbo_txpipe_reset();cpu_reset();turbo_tx_depth(tx_pipe_depth);
+            while(done<total&&!stopping){size_t n=total-done<chunk?total-done:chunk;if(sendall(d,burst_buf+i*chunk,n)<0){ok=0;break;}done+=n;i=(i+1)%3;}
+            turbo_tx_depth(1);closefd(&d);reply(c,ok&&!stopping?226:426,"RAM test bytes=%u",(unsigned)done);continue;
+        }
+        if(!strcmp(line,"SITE")&&(!strcmp(arg,"TXPIPE")||!strncmp(arg,"TXPIPE ",7))){
+            if(arg[6]){if(strlen(arg)!=8||arg[7]<'1'||arg[7]>'3'){reply(c,501,"TXPIPE 1 (original), 2 or 3");continue;}tx_pipe_depth=arg[7]-'0';}
+            char diag[320];turbo_txpipe_diag(diag,sizeof diag);reply(c,200,"set=%u %s",tx_pipe_depth,diag);continue;
+        }
+        if(!strcmp(line,"SITE")&&(!strcmp(arg,"UPLAB")||!strncmp(arg,"UPLAB ",6))){
+            /* USB uploads: Ethernet send depth, then drive write rate in KB/s (0 = original bursts). */
+            unsigned t,r;char extra,d[96];
+            if(arg[5]){if(sscanf(arg+6,"%u %u %c",&t,&r,&extra)!=2||t<1||t>3||(r&&(r<8000||r>30000))){reply(c,501,"UPLAB tx_depth(1-3) rate_kb(0 or 8000-30000)");continue;}up_tx_depth=t;up_rate=r;}
+            turbo_write_rate_diag(d,sizeof d);reply(c,200,"up_tx=%u up_rate=%u %s",up_tx_depth,up_rate,d);continue;
+        }
+        if(!strcmp(line,"SITE")&&(!strcmp(arg,"READAHEAD")||!strcmp(arg,"READAHEAD 0")||!strcmp(arg,"READAHEAD 1"))){
+            if(arg[9])ra_enable(arg[10]=='1');
+            reply(c,200,"on=%d fills=%u hits=%u dropped=%u",ra_on,ra_fills,ra_hits,ra_drops);continue;
+        }
+        if(!strcmp(line,"SITE")&&!strncmp(arg,"FATSCAN ",8)){
+            /* Read-only: 8 MiB of small sequential reads, like a free-space search. Returns time and checksum. */
+            unsigned at;char extra;
+            if(!usb_ok||sscanf(arg+8,"%u %c",&at,&extra)!=1||(uint64_t)at+16384>(uint64_t)traced.numberOfSectors||traced.bytesPerSector!=512){reply(c,501,"FATSCAN first_sector (USB, 512-byte sectors)");continue;}
+            static u8 page[4096] ATTRIBUTE_ALIGN(32);uint32_t sum=2166136261u;bool ok=true;u64 t=gettime();
+            for(unsigned i=0;i<2048&&ok&&!stopping;i++){ok=traced.readSectors(&traced,at+i*8u,8,page);const u32 *w=(const u32*)page;for(unsigned k=0;k<1024;k++)sum=(sum^w[k])*16777619u;}
+            reply(c,ok?200:451,"ok=%d us=%u sum=%u",ok,(unsigned)ticks_to_microsecs(gettime()-t),(unsigned)sum);continue;
+        }
+        if(!strcmp(line,"SITE")&&(!strcmp(arg,"CPU")||!strcmp(arg,"CPU 0")||!strcmp(arg,"CPU 1"))){
+            if(arg[3]){
+                static lwp_t meter=LWP_THREAD_NULL;
+                if(arg[4]=='1'&&meter==LWP_THREAD_NULL&&LWP_CreateThread(&meter,cpu_meter,NULL,NULL,8*1024,1)!=0){meter=LWP_THREAD_NULL;reply(c,451,"CPU meter unavailable");continue;}
+                cpu_reset();cpu_on=arg[4]=='1';
+            }
+            reply(c,200,"on=%d idle_us=%" PRIu64 " elapsed_us=%" PRIu64,cpu_on,(uint64_t)ticks_to_microsecs(cpu_idle),(uint64_t)ticks_to_microsecs(gettime()-cpu_since));continue;
         }
         if(!strcmp(line,"SITE")&&!strcmp(arg,"USBGEOM")){
             reply(c,200,"sectors=%" PRIu64 " sector_bytes=%u block_sectors=%u capacity_bytes=%" PRIu64,(uint64_t)traced.numberOfSectors,(unsigned)traced.bytesPerSector,(unsigned)traced.sectorsPerBlock,(uint64_t)traced.numberOfSectors*traced.bytesPerSector);continue;
@@ -1128,6 +1222,7 @@ static void client(int c,unsigned int peer) {
             turbo_rx_depth(optimized?(hdd_rxphase==1||hdd_rxphase==3?2:1):writing?(qlab||write_rx_depth==2?write_rx_depth:3):2);
             int d=open_data(c,&pasv,peer);if(d<0)continue;
             if(writing){memset(&rxphase_prof,0,sizeof rxphase_prof);memset(&ring_contention,0,sizeof ring_contention);memset(&uptrace,0,sizeof uptrace);last_mem2=0;memset(&storage_prof,0,sizeof storage_prof);memset(&fs_prof,0,sizeof fs_prof);memset(&worker_prof,0,sizeof worker_prof);turbo_bot_reset();turbo_queue_reset();memset(&burst_prof,0,sizeof burst_prof);}
+            cpu_reset();
             FILE *f=fopen(p,writing?(offset?"ab":"wb"):"rb");
             if(!f){closefd(&d);reply(c,550,"Open failed");continue;}
             setvbuf(f,NULL,_IONBF,0);
@@ -1140,7 +1235,9 @@ static void client(int c,unsigned int peer) {
                 /* Only accelerate USB file download reads. Keep the tested
                    16 KiB driver baseline for uploads and filesystem metadata. */
                 if(!strncmp(v,"/usb1/",6)){turbo_readbulk_set(retr_bulk_bytes);turbo_read_dma_begin();retr_align_active_bytes=retr_align_units*retr_bulk_bytes;}
+                turbo_txpipe_reset();turbo_tx_depth(tx_pipe_depth);
                 ok=send_file_pipeline(d,f,&done);
+                turbo_tx_depth(1);
                 retr_align_active_bytes=0;turbo_read_dma_end();turbo_readbulk_set(16384);
             }
             if(writing&&ok){
@@ -1152,7 +1249,7 @@ static void client(int c,unsigned int peer) {
                 for(size_t i=20;ioslab&&i<52;i++)if(!isxdigit((unsigned char)v[i]))ioslab=false;
                 turbo_queue_set(optimized?hdd_queue:qlab?queue_depth:1);
                 if(qlab){turbo_netlab_tx(net_delay,net_limit);turbo_netlab_wnd(net_wnd);}
-                if(optimized){rxphase_active=hdd_rxphase;contention_active=contention;turbo_contention_set(contention);turbo_writebulk_set(hdd_write_bulk);turbo_rolling_set(hdd_rolling);turbo_rolling_pace_set(hdd_pace_us);unsigned adaptive=(hdd_queue==2&&hdd_rolling)?hdd_adapt:0;turbo_adapt_set(adaptive);turbo_rx_bulk_set(hdd_rx_bulk);turbo_netlab_tx(hdd_ack_delay,24);turbo_netlab_wnd(4);ok=receive_ring(d,f,&done,6144u*1024u,hdd_batch_kib*1024u,1,1,priority,true,adaptive);rxphase_active=0;contention_active=0;turbo_contention_set(0);turbo_rx_bulk_set(16);turbo_adapt_set(0);turbo_rolling_pace_set(0);turbo_rolling_set(0);turbo_writebulk_set(32768);}
+                if(optimized){rxphase_active=hdd_rxphase;contention_active=contention;turbo_contention_set(contention);turbo_writebulk_set(hdd_write_bulk);turbo_rolling_set(hdd_rolling);turbo_rolling_pace_set(hdd_pace_us);unsigned adaptive=(hdd_queue==2&&hdd_rolling)?hdd_adapt:0;turbo_adapt_set(adaptive);turbo_rx_bulk_set(hdd_rx_bulk);turbo_netlab_tx(hdd_ack_delay,24);turbo_netlab_wnd(4);turbo_tx_depth(up_tx_depth);turbo_write_rate_set(up_rate);ok=receive_ring(d,f,&done,6144u*1024u,hdd_batch_kib*1024u,1,1,priority,true,adaptive);turbo_write_rate_set(0);turbo_tx_depth(1);rxphase_active=0;contention_active=0;turbo_contention_set(0);turbo_rx_bulk_set(16);turbo_adapt_set(0);turbo_rolling_pace_set(0);turbo_rolling_set(0);turbo_writebulk_set(32768);}
                 else if(qlab&&burst_mode==3)ok=receive_ring(d,f,&done,burst_window,usb_write_batch,write_rx_depth,burst_low,priority,false,0);
                 else if(qlab&&burst_mode)ok=receive_burst(d,f,&done,burst_window,usb_write_batch,burst_mode,write_rx_depth,burst_low);
                 else ok=receive_file_pipeline(d,f,&done,!strncmp(v,"/usb1/",6)?usb_write_batch:BUFSIZE,lab&&writer_mode,memlab&&memory_mode,ioslab?priority:55);
@@ -1229,14 +1326,16 @@ static bool trace_insert(DISC_INTERFACE *d){
     bool ok=__io_usbstorage.isInserted(&__io_usbstorage);geo(d);if(ui_debug||!ok)printf("  USB %s: %s, sector %u\n",__func__,ok?"OK":"FAIL",d->bytesPerSector);return ok;
 }
 static bool trace_read(DISC_INTERFACE *d,sec_t lba,sec_t count,void *buf){
-    u64 t=gettime();bool ok=__io_usbstorage.readSectors(&__io_usbstorage,lba,count,buf);
+    u64 t=gettime();bool ok=ra_read(&__io_usbstorage,lba,count,buf)||__io_usbstorage.readSectors(&__io_usbstorage,lba,count,buf);
     fs_prof.read_us+=ticks_to_microsecs(gettime()-t);++fs_prof.reads;
     if(!ok&&badread++<4)printf("USB READ LBA %" PRIu64 " n %" PRIu64 " %.3fs FAIL\n",(uint64_t)lba,(uint64_t)count,((double)ticks_to_microsecs(gettime()-t)/1e6));
     return ok;
 }
 static bool trace_write(DISC_INTERFACE *d,sec_t lba,sec_t count,const void *buf){
     if(!write_allowed){printf("Blocked write in read-only mode\n");return false;}
+    ra_drop(lba,count);
     u64 t=gettime();bool ok=__io_usbstorage.writeSectors(&__io_usbstorage,lba,count,buf);
+    ra_drop(lba,count);
     unsigned us=(unsigned)ticks_to_microsecs(gettime()-t);
     if(us>storage_prof.sector_max_us){storage_prof.sector_max_us=us;storage_prof.slow_lba=lba;storage_prof.slow_count=count;storage_prof.slow_before_bytes=storage_prof.sector_bytes;}
     if(us>=50000)++storage_prof.over50;
@@ -1251,7 +1350,7 @@ static bool trace_shutdown(DISC_INTERFACE *d){return __io_usbstorage.shutdown(&_
 static bool trace_erase(DISC_INTERFACE *d,sec_t a,sec_t n){return false;}
 int main(void){
     video_init();WPAD_Init();PAD_Init();
-    printf("\n  ================================\n  " UI_GREEN "WII TURBO FTP" UI_WHITE "\n  v1.0.1\n  ================================\n");
+    printf("\n  ================================\n  " UI_GREEN "WII TURBO FTP" UI_WHITE "\n  v1.1.0\n  ================================\n");
     printf("  A: Start FTP   B: Debug options\n  HOME: Exit\n");
     for(;;){
         WPAD_ScanPads();PAD_ScanPads();
@@ -1274,6 +1373,7 @@ int main(void){
     for(unsigned i=0;i<3&&!burst_buf;i++)if(SYS_GetArena2Size()>=candidates[i]+12u*1024u*1024u){burst_buf=SYS_AllocArenaMem2Lo(candidates[i],32);if(burst_buf)burst_bytes=candidates[i];}
     if(!burst_ready())printf("  Warning: high-speed buffer unavailable\n");
     if(ram_lab!=1&&SYS_GetArena2Size()>=4u*1024u*1024u)ncd_buf=SYS_AllocArenaMem2Lo(3*NCD_SLOT+64,32);
+    ra_init();
     traced=__io_usbstorage;
     traced.startup=trace_start;traced.isInserted=trace_insert;traced.readSectors=trace_read;
     traced.writeSectors=trace_write;traced.eraseSectors=trace_erase;traced.flush=trace_flush;traced.shutdown=trace_shutdown;

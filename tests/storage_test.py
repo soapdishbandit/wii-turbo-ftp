@@ -1,4 +1,4 @@
-"""Wii Turbo FTP 1.0.1: real SD and USB transfers, every file read back and compared.
+"""Wii Turbo FTP 1.1.0: real SD and USB transfers, every file read back and compared.
 Usage: python3 storage_test.py WII_IP
 Creates only turbo-101-<random>.tmp files and deletes only the ones it made. Stops at the first problem."""
 import ftplib, hashlib, os, re, secrets, sys, time
@@ -6,7 +6,7 @@ from pathlib import Path
 
 MIB = 1024 * 1024
 BIG = int(os.environ.get("MIB", "256"))
-STEPS = [("sd", 8), ("usb1", 8), ("sd", BIG)] + [("usb1", BIG)] * 4
+STEPS = [("sd", 8), ("usb1", 8), ("sd", BIG), ("sd", BIG)] + [("usb1", BIG)] * 4
 LOG = Path(__file__).resolve().parent / f"storage-{time.strftime('%Y%m%d-%H%M%S')}.log"
 log = LOG.open("w", encoding="utf-8")
 
@@ -86,8 +86,8 @@ def main():
     ftp, results = ftplib.FTP(), []
     try:
         say(ftp.connect(host, int(port or 21), timeout=60))
-        if "1.0.1" not in ftp.getwelcome():
-            raise RuntimeError("this is not 1.0.1")
+        if "1.1.0" not in ftp.getwelcome():
+            raise RuntimeError("this is not 1.1.0")
         ftp.login("test", "test")
         ftp.voidcmd("TYPE I")
         lab, hand = ftp.sendcmd("SITE RAMLAB"), ftp.sendcmd("SITE NCDHANDOFF")

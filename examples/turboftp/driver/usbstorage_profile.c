@@ -346,6 +346,12 @@ static bool queue_failed;
 static struct {unsigned pairs,submitted,completed,cancelled,errors,timeouts,drain_waits;u64 elapsed,max;} queue_prof;
 static struct {unsigned writes,exact,short_requests,min_tail,max_tail;u64 bytes,tail_bytes;} align_prof;
 static unsigned rolling_pace_us;
+/* Spread each command's data over time instead of bursting, so Ethernet keeps getting USB turns.
+ * Bytes per second; 0 = original full-speed bursts. */
+static unsigned rolling_rate;
+static struct {unsigned waits;u64 ticks;} rate_prof;
+void turbo_write_rate_set(unsigned kb_per_s){rolling_rate=kb_per_s>=8000&&kb_per_s<=30000?kb_per_s*1000u:0;rate_prof.waits=0;rate_prof.ticks=0;}
+void turbo_write_rate_diag(char *b,int n){snprintf(b,n,"waits=%u wait_us=%u",rate_prof.waits,(unsigned)ticks_to_microsecs(rate_prof.ticks));}
 /* Only the filesystem writer selects depth, before entering fwrite. A SCSI
  * command snapshots it; no slot indexing changes while requests are live. */
 static unsigned adaptive_mode,adaptive_target=2;
@@ -477,6 +483,11 @@ static s32 rolling_write(usbstorage_handle *dev,u8 ep,const u8 *src,u32 timeout,
                 u64 t=gettime();usleep(rolling_pace_us);u64 elapsed=gettime()-t;
                 ++pace_prof.waits;pace_prof.ticks+=elapsed;
                 if(elapsed>pace_prof.max_ticks)pace_prof.max_ticks=elapsed;
+            }
+            if(rolling_rate&&submitted){
+                /* Chunk k starts no earlier than its place on an even schedule. */
+                u64 due=start+microsecs_to_ticks((u64)offset*1000000u/rolling_rate),t=gettime();
+                if(t<due){unsigned us=(unsigned)ticks_to_microsecs(due-t);if(us>20000)us=20000;if(us>=20){usleep(us);++rate_prof.waits;rate_prof.ticks+=gettime()-t;}}
             }
             pair_slot[i].result=USBSTORAGE_PROCESSING;
             pair_slot[i].trace=trace;

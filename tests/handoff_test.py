@@ -53,8 +53,8 @@ def main():
         text = ftp.sendcmd("SITE RAMLAB")
         say(text)
         lab = fields(text)
-        if "1.0.1" not in ftp.getwelcome() or lab["mode"] not in NAMES or lab["usb_mounted"] or lab["sd_mounted"]:
-            raise RuntimeError("start the 1.0.1 test app in a RAM lab first (B, then + or - or 2)")
+        if "1.1.0" not in ftp.getwelcome() or lab["mode"] not in NAMES or lab["usb_mounted"] or lab["sd_mounted"]:
+            raise RuntimeError("start the 1.1.0 app in a RAM lab first (B, then + or - or 2)")
         mode = NAMES[lab["mode"]]
         text = ftp.sendcmd("SITE NCDHANDOFF")
         say(text)

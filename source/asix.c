@@ -104,6 +104,10 @@ static volatile int tx_running;
 static lwp_t tx_thread = LWP_THREAD_NULL;
 static int asix_send_sync(const void *frame, int len);
 static void *tx_worker(void *unused);
+#define TX_DEPTH_MAX 3
+struct tx_slot { u8 *buf; sem_t done; volatile s32 result; unsigned frames; u64 submitted; volatile u64 completed; };
+static struct tx_slot tx_slots[TX_DEPTH_MAX];
+static unsigned tx_slots_ready=1;
 
 static asix_rx_fn rx_fn;
 static void (*rx_flush_fn)(void);
@@ -209,6 +213,13 @@ int asix_open(char *msg, int size) {
         LWP_MutexInit(&queue_lock, false);
         LWP_CondInit(&queue_ready);
         LWP_CondInit(&queue_space);
+        /* Extra send buffers come from the MEM2 arena, not the small IPC heap. Without them, depth stays 1. */
+        tx_slots[0].buf=txbuf;
+        if(LWP_SemInit(&tx_slots[0].done,0,1)==0)
+            for(unsigned i=1;i<TX_DEPTH_MAX;i++){
+                if(SYS_GetArena2Size()<2u*1024u*1024u||!(tx_slots[i].buf=SYS_AllocArenaMem2Lo(TX_BUF,32))||LWP_SemInit(&tx_slots[i].done,0,1)!=0)break;
+                tx_slots_ready=i+1;
+            }
     }
     static usb_device_entry devs[8] ATTRIBUTE_ALIGN(32);
     u8 cnt = 0;
@@ -403,18 +414,48 @@ static bool pure_ack(const u8 *f,unsigned len){
 }
 void turbo_netlab_tx(unsigned delay,unsigned limit){netlab_delay=delay;netlab_limit=limit>=24&&limit<=96?limit:24;}
 void turbo_netlab_txdiag(char *out,int size){snprintf(out,size,"acks=%u ack_bytes=%u coalesces=%u calls=%u frames=%u bytes=%u delay_us=%u limit=%u",netlab_acks,netlab_ack_bytes,netlab_coalesces,netlab_calls,netlab_frames,netlab_bytes,netlab_delay,netlab_limit);}
+/* Send pipeline. Depth 1 is the original one-at-a-time path. Depth 2-3 prepares the
+ * next batch while IOS still owns the previous one, so the wire does not go idle.
+ * Only tx_worker touches these slots; the callback only publishes a result. */
+static volatile unsigned tx_depth=1;
+static volatile unsigned txpipe_calls,txpipe_peak;
+static volatile u64 txpipe_usb,txpipe_wait,txpipe_idle,txpipe_build;
+int turbo_tx_depth(int depth){if(depth>=1&&depth<=(int)tx_slots_ready)tx_depth=depth;return tx_depth;}
+void turbo_txpipe_reset(void){txpipe_calls=txpipe_peak=0;txpipe_usb=txpipe_wait=txpipe_idle=txpipe_build=0;}
+void turbo_txpipe_diag(char *out,int size){
+    snprintf(out,size,"depth=%u max=%u calls=%u peak=%u usb_us=%u wait_us=%u idle_us=%u build_us=%u batch=%u/%u txerr=%u",
+        tx_depth,tx_slots_ready,txpipe_calls,txpipe_peak,(unsigned)ticks_to_microsecs(txpipe_usb),(unsigned)ticks_to_microsecs(txpipe_wait),
+        (unsigned)ticks_to_microsecs(txpipe_idle),(unsigned)ticks_to_microsecs(txpipe_build),batchframes,batchcalls,(unsigned)tx_err);
+}
+static s32 tx_complete(s32 result,void *arg){
+    struct tx_slot *slot=arg;slot->completed=gettime();slot->result=result;LWP_SemPost(slot->done);return 0;
+}
+static void tx_reap(struct tx_slot *slot){
+    u64 t=gettime();LWP_SemWait(slot->done);txpipe_wait+=gettime()-t;
+    txpipe_usb+=slot->completed-slot->submitted;
+    if(slot->result<0)++tx_err;else tx_frames+=slot->frames;
+}
 static void *tx_worker(void *unused) {
+    unsigned next=0,inflight=0;
     for (;;) {
+        u64 t=gettime();
         LWP_MutexLock(queue_lock);
         while(opened && !qcount) LWP_CondWait(queue_ready,queue_lock);
         if(!opened) {LWP_MutexUnlock(queue_lock);break;}
         unsigned delay=netlab_delay;
         bool coalesce=delay&&qcount<8&&pure_ack(txq[qhead].frame,txq[qhead].len);
         LWP_MutexUnlock(queue_lock);
+        txpipe_idle+=gettime()-t;
         if(coalesce){++netlab_coalesces;usleep(delay);}
+        unsigned depth=tx_depth;
+        /* Oldest first. Depth 1 drains everything, then uses the original blocking call. */
+        while(inflight>=depth){tx_reap(&tx_slots[(next+TX_DEPTH_MAX-inflight)%TX_DEPTH_MAX]);--inflight;}
+        struct tx_slot *slot=&tx_slots[depth==1?0:next];
+        u8 *out=slot->buf;
         LWP_MutexLock(tx_lock);
         LWP_MutexLock(queue_lock);
         if(!opened) {LWP_MutexUnlock(queue_lock);LWP_MutexUnlock(tx_lock);break;}
+        t=gettime();
         unsigned count=0; int total=0;
         unsigned limit=netlab_limit;
         while(qcount && count<limit) {
@@ -422,24 +463,35 @@ static void *tx_worker(void *unused) {
             // Reserve the final 4 bytes for a possible USB termination header.
             if(total+4+((len+1)&~1)+4>TX_BUF)break;
             u32 hdr=(u32)len | ((u32)(len^0xffff)<<16);
-            txbuf[total]=hdr;txbuf[total+1]=hdr>>8;txbuf[total+2]=hdr>>16;txbuf[total+3]=hdr>>24;
+            out[total]=hdr;out[total+1]=hdr>>8;out[total+2]=hdr>>16;out[total+3]=hdr>>24;
             if(pure_ack(txq[qhead].frame,len)){++netlab_acks;netlab_ack_bytes+=len;}
-            memcpy(txbuf+total+4,txq[qhead].frame,len);
+            memcpy(out+total+4,txq[qhead].frame,len);
             total+=4+len;
-            if(len&1) txbuf[total++]=0;
+            if(len&1) out[total++]=0;
             qhead=(qhead+1)%TX_SLOTS;--qcount;++count;
         }
         LWP_CondBroadcast(queue_space); LWP_MutexUnlock(queue_lock);
         if(total%maxpkt_out==0) {
-            txbuf[total++]=0;txbuf[total++]=0;txbuf[total++]=255;txbuf[total++]=255;
+            out[total++]=0;out[total++]=0;out[total++]=255;out[total++]=255;
         }
-        DCFlushRange(txbuf,(total+31)&~31);
-        s32 r=USB_WriteBlkMsg(fd,ep_out,total,txbuf);
-        if(r<0) ++tx_err; else tx_frames+=count;
+        DCFlushRange(out,(total+31)&~31);
+        txpipe_build+=gettime()-t;++txpipe_calls;
+        if(depth==1){
+            t=gettime();
+            s32 r=USB_WriteBlkMsg(fd,ep_out,total,out);
+            txpipe_usb+=gettime()-t;
+            if(r<0) ++tx_err; else tx_frames+=count;
+        }else{
+            slot->frames=count;slot->submitted=gettime();
+            s32 r=USB_WriteBlkMsgAsync(fd,ep_out,total,out,tx_complete,slot);
+            if(r<0)++tx_err;
+            else{next=(next+1)%TX_DEPTH_MAX;++inflight;if(inflight>txpipe_peak)txpipe_peak=inflight;}
+        }
         ++batchcalls;batchframes+=count;if(count>batchpeak)batchpeak=count;
         ++netlab_calls;netlab_frames+=count;netlab_bytes+=total;
         LWP_MutexUnlock(tx_lock);
     }
+    while(inflight){tx_reap(&tx_slots[(next+TX_DEPTH_MAX-inflight)%TX_DEPTH_MAX]);--inflight;}
     tx_running=0;return NULL;
 }
 void asix_queue_stats(char *out,int size) {
@@ -652,6 +704,8 @@ int asix_close(int timeout_ms) {
         int limit=waited+1000;if(limit>timeout_ms)limit=timeout_ms;
         for(;waited<limit&&(rx_running||tx_running);waited+=10)msleep(10);
     }
+    /* Let queued sends finish; cancel only if they are stuck. */
+    for(int t=0;tx_running&&t<2000;t+=10){if(t==1000&&(fd>=0x20||fd<-1))USB_ClearHalt(fd,ep_out);msleep(10);}
     /* Do not discard the device identifier before all callbacks drain. */
     close_result=USB_CloseDevice(&fd);
     fd=-1;
