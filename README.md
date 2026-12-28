@@ -2,14 +2,14 @@
 
 High-speed wired FTP for Nintendo Wii homebrew, derived from Mitchell Vizensky's [libwiieth](https://github.com/hotdog-face/libwiieth).
 
-**Status:** community-testing release candidate. The personal v1.0.0 passed hardware validation. This public RC removes a local game-specific disk warmup and builds successfully, but has not been hardware-tested. Independent review and community testing are welcome. A prebuilt Homebrew Channel package is available under Releases; use disposable test files and backups.
+**Status:** 1.0.1 is a community release. Its new network handoff and its SD and USB transfers were tested on one Wii with one adapter; see RELEASE-NOTES.md for results. Independent review and community testing are welcome. A prebuilt Homebrew Channel package is available under Releases; keep backups.
 
 ## Hardware requirements — wired Ethernet only
 
 **A compatible Wii USB-to-Ethernet (LAN) adapter is required. Wii Turbo FTP does not transfer files over the Wii's built-in Wi-Fi.** The PC and Wii must be reachable on the same trusted local network, with the Wii connected via Ethernet. A wired PC connection is recommended for maximum throughput.
 
 - Tested adapter: Apple A1277, ASIX AX88772 (USB VID:PID `0b95:7720`). Other adapters, including the official Wii LAN adapter, need community validation; not every USB Ethernet chipset is supported.
-- An existing tested wireless network profile may be needed for the temporary native-network handoff. This does **not** mean FTP traffic travels over Wi-Fi.
+- A wired connection must be selected and tested in Wii Settings. Since 1.0.1, no saved Wi-Fi connection is needed.
 
 **USB power matters:** The Wii may not reliably power both a USB-to-Ethernet adapter and a bus-powered USB hard drive simultaneously. Our tested setup needed supplemental HDD power. Prefer a self-powered HDD/enclosure with its own AC adapter, or a suitable externally powered USB solution that supplies the drive without backfeeding power into the Wii. An ordinary unpowered USB splitter does not provide additional power. If you experience disconnections, mount failures or unstable transfers, check the power supply before troubleshooting software. A separate power supply is not necessary for an HDD that already has adequate independent power.
 
@@ -38,7 +38,7 @@ All five SHA-256 comparisons matched; no reported Ethernet RX errors, USB remova
 For best performance, enable IEEE 802.3x Ethernet flow control (pause frames) on the relevant wired switch ports if supported. Verify 100 Mbps full duplex. Results depend on the adapter, switch, client and storage; flow control is a tuning recommendation, not a universal requirement or a guarantee.
 
 ## Build and installation (experimental)
-See BUILD.md. Download the release ZIP and extract its apps folder to the SD card root. Alternatively build from source and copy the resulting wiieth-turboftp.dol as boot.dol along with meta.xml, icon.png and clients.example.txt into apps/skynet-turbo-ftp-v02. Copy clients.example.txt to clients.txt in apps/skynet-turbo-ftp-v02 and replace the documentation example address with your trusted computer's actual IPv4 address. Missing or malformed configuration disables FTP. The tested wired-to-wireless handoff requires one selected, tested wired profile and exactly one existing tested wireless profile; ambiguous configurations fail closed. An already selected wireless profile has a separate no-op path, not broadly hardware-tested. Launch via HBC with IOS58/AHB access, press A, connect to displayed IP on port 21 in passive binary mode. SITE XSIZE followed by byte count supplies an expected upload size for progress percentage and ETA. Keep backups; don't unplug during I/O. Restart the Wii after any shutdown warning.
+See BUILD.md. Download the release ZIP and extract its apps folder to the SD card root. Alternatively build from source and copy the resulting wiieth-turboftp.dol as boot.dol along with meta.xml, icon.png and clients.example.txt into apps/skynet-turbo-ftp-v02. Copy clients.example.txt to clients.txt in apps/skynet-turbo-ftp-v02 and replace the documentation example address with your trusted computer's actual IPv4 address. Missing or malformed configuration disables FTP. The handoff requires exactly one selected connection, wired and tested, and temporarily tells the Wii to use no interface of its own; ambiguous configurations fail closed. An already selected wireless profile has a separate no-op path, not broadly hardware-tested. Launch via HBC with IOS58/AHB access, press A, connect to displayed IP on port 21 in passive binary mode. SITE XSIZE followed by byte count supplies an expected upload size for progress percentage and ETA. Keep backups; don't unplug during I/O. Restart the Wii after any shutdown warning.
 
 Only one adapter/console/storage combination has been validated for the personal release. Other adapters, SD-only operation and profile configurations need testing. FAT32 individual file size limit applies.
 
@@ -60,7 +60,7 @@ These are roadmap goals, not features of the currently downloadable Wii app. No 
 Wii Turbo FTP is free and open source. If you find it useful and would like to support future development, hardware testing, or the planned desktop companion, [buy me a coffee](https://buymeacoffee.com/soapdishbandit). Contributions are entirely optional; no features are locked behind payments. Thank you!
 
 ## Credits and development disclosure
-Jeremy B. (soapdishbandit) — project creator/maintainer, requirements, direction, extensive hands-on testing on original hardware, repeated launch and transfer cycles, performance observations and validation. ChatGPT (OpenAI) — AI-assisted implementation and the substantial code changes, debugging, optimization, build scripts and documentation, directed and tested by Jeremy. This is a heavily AI-assisted project; human hardware testing is not a substitute for independent source review.
+Jeremy B. (soapdishbandit) — project creator/maintainer, requirements, direction, extensive hands-on testing on original hardware, repeated launch and transfer cycles, performance observations and validation. ChatGPT (OpenAI) — AI-assisted implementation and the substantial code changes, debugging, optimization, build scripts and documentation, directed and tested by Jeremy. Claude (Anthropic) — AI-assisted implementation of the 1.0.1 network handoff change and its tests. This is a heavily AI-assisted project; human hardware testing is not a substitute for independent source review.
 
 - Mitchell Vizensky (hotdog-face): original libwiieth and WIIZARD project; Ethernet driver and networking foundation.
 - Extrems and libogc2 contributors, including Sven Peter, Michael Wiedenbauer (shagkur), Dave Murphy (WinterMute), tueidj, rodries and Tantric: underlying libraries and original USB mass-storage implementation. Modified storage driver retains its original notice.

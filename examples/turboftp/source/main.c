@@ -81,18 +81,27 @@ static int quit_pressed(void) {
     WPAD_ScanPads();PAD_ScanPads();
     return (WPAD_ButtonsDown(0)&WPAD_BUTTON_HOME)||(PAD_ButtonsDown(0)&PAD_BUTTON_START);
 }
+#define UI_GREEN "\x1b[32m"
+#define UI_YELLOW "\x1b[33m"
+#define UI_RED "\x1b[31m"
+#define UI_WHITE "\x1b[37m"
 static bool ui_debug;
 static unsigned ram_lab;
 /* NCD layout cross-checked with Dolphin WiiNetConfig.h and WiiBrew.
  * No NCDWriteConfig (6), ISFS writes, or IOS modifications. Real IOS semantics
  * are experimental. Preserve exact original bytes, restore on every exit. */
-#define NCD_SIZE 7004u
+#include "ncd_plan.h"
 #define NCD_SLOT 7040u
+/* A uses NCD_NONE, so no saved Wi-Fi profile is needed. Passed the RAM lab on IOS58
+ * (Dec 27, 2026). Debug 2 / Y keeps the 1.0.0 saved Wi-Fi handoff for comparison. */
+#define LAB_NONE 3u
+#define LAB_PLACEHOLDER 4u
 static s32 ncd_open=-999,ncd_active=-999,ncd_saved=-999,ncd_close=-999,ncd_equal=-1;
 static s32 ncd_active_status=-999,ncd_saved_status=-999,ncd_set=-999,ncd_set_status=-999,ncd_verify=-1;
 static unsigned ncd_active_changed,ncd_saved_changed,ncd_from,ncd_to;
 static u32 ncd_ipc_before,ncd_ipc_after;
-static bool ncd_restore_needed,ncd_noop;
+static bool ncd_restore_needed,ncd_noop,ncd_restore_ok=true;
+static enum ncd_mode ncd_used;static unsigned ncd_diff,ncd_diff_at;static const char *ncd_why="";
 static u8 *ncd_buf;
 static bool ncd_ready(void){return ncd_buf&&SYS_IsDMAAddress(ncd_buf,32)&&SYS_IsDMAAddress(ncd_buf+3*NCD_SLOT+32,32);}
 static s32 ncd_call(s32 fd,unsigned cmd,u8 *data,s32 *status){
@@ -128,25 +137,29 @@ static bool ncd_handoff(void){
     ncd_saved=ncd_call(ncd_open,5,b,&ncd_saved_status);
     for(unsigned i=0;i<NCD_SIZE;i++){if(a[i]!=0xa5)++ncd_active_changed;if(b[i]!=0x5a)++ncd_saved_changed;}
     ncd_equal=!memcmp(a,b,NCD_SIZE);
-    unsigned selected=0,wireless=0,source=0,target=0;
-    if(ncd_active||ncd_saved||ncd_active_status||ncd_saved_status||!ncd_equal||(a[4]!=1&&a[4]!=2))goto done;
-    for(unsigned i=0;i<3;i++){
-        u8 flags=a[8+2332*i];
-        if(flags&128){++selected;source=i;}
-        if((flags&0x21)==0x20){++wireless;target=i;}
+    if(ncd_active||ncd_saved||ncd_active_status||ncd_saved_status){ncd_why="Could not read the Wii network settings.";goto done;}
+    if(!ncd_equal){ncd_why="Active and saved network settings differ; restart the Wii.";goto done;}
+    ncd_plan plan;
+    ncd_used=ram_lab==2?NCD_SAVED_WIFI:ram_lab==LAB_PLACEHOLDER?NCD_PLACEHOLDER:NCD_NONE;
+    enum ncd_result r=ncd_make_plan(a,c,ncd_used,gettime(),&plan);
+    /* Wi-Fi already selected in Wii Settings: nothing to hand off, same as 1.0.0. */
+    if(r==NCD_REFUSED&&!ram_lab&&a[NCD_IF]==1){
+        ncd_used=NCD_SAVED_WIFI;r=ncd_make_plan(a,c,ncd_used,gettime(),&plan);
     }
-    if(a[4]==1&&selected==1&&(a[8+2332*source]&1)==0){ncd_from=ncd_to=source+1;ncd_noop=true;ncd_verify=1;goto done;}
-    if(selected!=1||wireless!=1||(a[8+2332*source]&0x21)!=0x21||source==target)goto done;
-    ncd_from=source+1;ncd_to=target+1;
-    memcpy(c,a,NCD_SIZE);c[4]=1;c[8+2332*source]&=~128;c[8+2332*target]|=128;
+    ncd_from=plan.from;ncd_to=plan.to;ncd_why=plan.why;
+    if(r==NCD_REFUSED)goto done;
+    if(r==NCD_NOOP){ncd_noop=true;ncd_verify=1;goto done;}
+    ncd_why="The Wii did not accept the temporary network settings.";
     /* Mark restoration required even if ioctl fails: side effects uncertain. */
     ncd_restore_needed=true;ncd_set=ncd_call(ncd_open,4,c,&ncd_set_status);
-    if(ncd_set==0&&ncd_set_status==0){memset(b,0x5a,NCD_SLOT);s32 st=-999;ncd_verify=ncd_call(ncd_open,3,b,&st)==0&&st==0&&!memcmp(b,c,NCD_SIZE);}
+    if(ncd_set==0&&ncd_set_status==0){memset(b,0x5a,NCD_SLOT);s32 st=-999;ncd_verify=ncd_call(ncd_open,3,b,&st)==0&&st==0&&!memcmp(b,c,NCD_SIZE);
+        for(unsigned i=NCD_SIZE;i--;)if(b[i]!=c[i]){++ncd_diff;ncd_diff_at=i;}}
  done:
     ncd_close=IOS_Close(ncd_open);ncd_ipc_after=(u32)IPC_GetBufferHi()-(u32)IPC_GetBufferLo();
     if(ui_debug||ram_lab||ncd_verify!=1||ncd_close!=0)printf("  NCD profiles: %u -> %u | read equal=%d\n",ncd_from,ncd_to,(int)ncd_equal);
     if(ui_debug||ram_lab||ncd_verify!=1||ncd_close!=0)printf("  NCD set=%d status=%d verify=%d close=%d\n",(int)ncd_set,(int)ncd_set_status,(int)ncd_verify,(int)ncd_close);
-    if(ncd_verify!=1||ncd_close!=0){ncd_restore();return false;}
+    if(ncd_diff)printf("  NCD readback differs: %u bytes, first at %u\n",ncd_diff,ncd_diff_at);
+    if(ncd_verify!=1||ncd_close!=0){if(*ncd_why)printf("  " UI_YELLOW "%s" UI_WHITE "\n",ncd_why);ncd_restore_ok=ncd_restore();return false;}
     if(ncd_noop)ncd_wipe();else{memset(b,0,2*NCD_SLOT+64);DCFlushRange(b,2*NCD_SLOT+64);}
     return true;
 }
@@ -163,10 +176,6 @@ static void refresh_space(void){
     struct statvfs st;usb_space_valid=usb_ok&&statvfs("usb:/",&st)==0&&st.f_frsize>0;
     if(usb_space_valid)usb_free_bytes=(u64)st.f_bavail*st.f_frsize;
 }
-#define UI_GREEN "\x1b[32m"
-#define UI_YELLOW "\x1b[33m"
-#define UI_RED "\x1b[31m"
-#define UI_WHITE "\x1b[37m"
 static const char *direction(bool writing){return writing?"PC -> Wii":"Wii -> PC";}
 /* libogc console cursor coordinates are zero-based. Reserve rows 0-16. */
 static void dash_line(unsigned row,const char *fmt,...){
@@ -225,7 +234,7 @@ static void refresh_dashboard_space(const char *v){
 static void dashboard(void){
     printf("\x1b[2J\x1b[0;0H");dashboard_ready=true;
     dash_line(0,"  " UI_GREEN "WII TURBO FTP" UI_WHITE);
-    dash_line(1,"  v1.0.0-public-rc1 | %s",ram_lab==2?"RAM NCD Handoff Lab":ram_lab==1?"RAM USB Timeline Lab":"Ready");
+    dash_line(1,"  v1.0.1 | %s",ram_lab==LAB_NONE?"RAM Lab: No Interface":ram_lab==LAB_PLACEHOLDER?"RAM Lab: Placeholder Wi-Fi":ram_lab==2?"RAM NCD Handoff Lab":ram_lab==1?"RAM USB Timeline Lab":"Ready");
     dash_line(2,"  ----------------------------------------------");
     dash_sd_space();
     dash_space();
@@ -237,7 +246,7 @@ static void dashboard(void){
     dash_line(13,"  ----------------------------------------------");dash_stats();
     dash_line(16,"  HOME / START: Safe Exit");
     dash_line(17,"");
-    if(ram_lab==2){dash_line(20,"  NCD profile %u -> %u | %s",ncd_from,ncd_to,ncd_noop?"Wi-Fi already active":"Temporary handoff");dash_line(21,"  Active verified=%d | restore=%s",(int)ncd_verify,ncd_restore_needed?"armed":"not needed");}
+    if(ram_lab>=2){dash_line(20,"  NCD profile %u -> %u | %s",ncd_from,ncd_to,ncd_noop?"Wi-Fi already active":"Temporary handoff");dash_line(21,"  Active verified=%d | restore=%s",(int)ncd_verify,ncd_restore_needed?"armed":"not needed");}
 }
 static void log_line(const char *line) {
     if(!ui_debug&&!strncmp(line,"wiieth: adapter up:",19))return;
@@ -741,7 +750,7 @@ static void client(int c,unsigned int peer) {
     unsigned contention=0;contention_active=0;turbo_contention_set(0);
     unsigned hdd_rxphase=2;rxphase_active=0;
     unsigned display=1;uint64_t expected_upload=0;
-    int pasv=-1,logged=0,binary=1;uint64_t rest=0;reply(c,220,"Wii Turbo FTP 1.0.0-public-rc1; LAN only");
+    int pasv=-1,logged=0,binary=1;uint64_t rest=0;reply(c,220,"Wii Turbo FTP 1.0.1; LAN only");
     while(!stopping) {
         turbo_rx_depth(2);
         int l=get_line(c,line,sizeof line);if(l==-2){reply(c,500,"Line too long");continue;}if(l<0)break;
@@ -753,8 +762,8 @@ static void client(int c,unsigned int peer) {
         if(!logged){reply(c,530,"Login first");continue;}
         if(!strcmp(line,"SITE")&&!strcmp(arg,"RAMLAB")){reply(c,200,"mode=%u usb_mounted=%d sd_mounted=%d ncd_open=%d active=%d saved=%d equal=%d close=%d",ram_lab,usb_ok,sd_ok,(int)ncd_open,(int)ncd_active,(int)ncd_saved,(int)ncd_equal,(int)ncd_close);continue;}
         if(!strcmp(line,"SITE")&&!strcmp(arg,"USBTIME")){reply(c,200,"samples=%u changes=%u initial=%u count=%u other=%u eth=%u gone_s=%u back_s=%u original=%08x current=%08x list=%d",usb_samples,usb_changes,usb_initial,usb_count,usb_other,usb_eth,usb_gone_s,usb_back_s,usb_original_id,usb_current_id,(int)usb_list_rc);continue;}
-        if(!strcmp(line,"SITE")&&!strcmp(arg,"NCDHANDOFF")){reply(c,200,"from=%u to=%u set=%d status=%d verified=%d restore_pending=%d",ncd_from,ncd_to,(int)ncd_set,(int)ncd_set_status,(int)ncd_verify,ncd_restore_needed);continue;}
-        if(ram_lab==2&&!strcmp(line,"SITE")&&!strcmp(arg,"NCDREAD")){reply(c,200,"active=%d saved=%d equal=%d changed=%u/%u status=%d/%d ipc_free=%u/%u close=%d",(int)ncd_active,(int)ncd_saved,(int)ncd_equal,ncd_active_changed,ncd_saved_changed,(int)ncd_active_status,(int)ncd_saved_status,ncd_ipc_before,ncd_ipc_after,(int)ncd_close);continue;}
+        if(!strcmp(line,"SITE")&&!strcmp(arg,"NCDHANDOFF")){reply(c,200,"mode=%d from=%u to=%u set=%d status=%d verified=%d restore_pending=%d",(int)ncd_used,ncd_from,ncd_to,(int)ncd_set,(int)ncd_set_status,(int)ncd_verify,ncd_restore_needed);continue;}
+        if(ram_lab>=2&&!strcmp(line,"SITE")&&!strcmp(arg,"NCDREAD")){reply(c,200,"active=%d saved=%d equal=%d changed=%u/%u status=%d/%d ipc_free=%u/%u close=%d",(int)ncd_active,(int)ncd_saved,(int)ncd_equal,ncd_active_changed,ncd_saved_changed,(int)ncd_active_status,(int)ncd_saved_status,ncd_ipc_before,ncd_ipc_after,(int)ncd_close);continue;}
         if(!strcmp(line,"SITE")&&!strcmp(arg,"USBOWNER")){char diag[160];asix_ownership_diag(diag,sizeof diag);reply(c,200,"%s",diag);continue;}
         if(ram_lab){
             bool allowed=(!strcmp(line,"STOR")&&(!strcmp(arg,"/ramtest-opt")||!strcmp(arg,"/ramtest")))||(!strcmp(line,"RETR")&&!strcmp(arg,"/ramtest"))||!strcmp(line,"PASV")||!strcmp(line,"EPSV")||!strcmp(line,"TYPE")||!strcmp(line,"NOOP")||!strcmp(line,"SYST")||!strcmp(line,"FEAT")||(!strcmp(line,"SITE")&&(!strcmp(arg,"RXDIAG")||!strcmp(arg,"UPLOADTRACE")));
@@ -1242,15 +1251,17 @@ static bool trace_shutdown(DISC_INTERFACE *d){return __io_usbstorage.shutdown(&_
 static bool trace_erase(DISC_INTERFACE *d,sec_t a,sec_t n){return false;}
 int main(void){
     video_init();WPAD_Init();PAD_Init();
-    printf("\n  ================================\n  " UI_GREEN "WII TURBO FTP" UI_WHITE "\n  v1.0.0-public-rc1\n  ================================\n");
+    printf("\n  ================================\n  " UI_GREEN "WII TURBO FTP" UI_WHITE "\n  v1.0.1\n  ================================\n");
     printf("  A: Start FTP   B: Debug options\n  HOME: Exit\n");
     for(;;){
         WPAD_ScanPads();PAD_ScanPads();
         u32 w=WPAD_ButtonsDown(0),g=PAD_ButtonsDown(0);
         if((w&WPAD_BUTTON_HOME)||(g&PAD_BUTTON_START))return 0;
-        if((w&WPAD_BUTTON_B)||(g&PAD_BUTTON_B)){ui_debug=!ui_debug;printf("  Debug mode: %s\n",ui_debug?"ON":"OFF");if(ui_debug)printf("  1 / X: RAM USB timeline   2 / Y: RAM NCD handoff lab\n");}
+        if((w&WPAD_BUTTON_B)||(g&PAD_BUTTON_B)){ui_debug=!ui_debug;printf("  Debug mode: %s\n",ui_debug?"ON":"OFF");if(ui_debug)printf("  1 / X: RAM USB timeline   2 / Y: RAM NCD handoff lab\n  + / R: RAM no-interface lab   - / L: RAM placeholder lab\n");}
         if(ui_debug&&((w&WPAD_BUTTON_1)||(g&PAD_BUTTON_X))){ram_lab=1;break;}
         if(ui_debug&&((w&WPAD_BUTTON_2)||(g&PAD_BUTTON_Y))){ram_lab=2;break;}
+        if(ui_debug&&((w&WPAD_BUTTON_PLUS)||(g&PAD_TRIGGER_R))){ram_lab=LAB_NONE;break;}
+        if(ui_debug&&((w&WPAD_BUTTON_MINUS)||(g&PAD_TRIGGER_L))){ram_lab=LAB_PLACEHOLDER;break;}
         if((w&WPAD_BUTTON_A)||(g&PAD_BUTTON_A))break;
         VIDEO_WaitVSync();
     }
@@ -1287,6 +1298,7 @@ int main(void){
     }
     if(ram_lab!=1&&!ncd_handoff()){
         printf("  Automatic handoff not verified; FTP cancelled. HOME: exit.\n");
+        if(!ncd_restore_ok)printf("  " UI_RED "Network restore unverified; restart the Wii." UI_WHITE "\n");
         if(usb_ok){fatUnmount("usb");}
         if(sd_ok){fatUnmount("sd");}
         while(!quit_pressed()){VIDEO_WaitVSync();}

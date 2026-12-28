@@ -1,3 +1,42 @@
+# Wii Turbo FTP v1.0.1
+
+**You no longer need a Wi-Fi connection saved on your Wii.** Thanks to huncho on GBAtemp for reporting this.
+
+## Fixed
+- 1.0.0 refused to start unless exactly one tested Wi-Fi connection was saved in Wii Settings, even though files only ever travel over Ethernet. 1.0.1 works with none, one or two saved.
+- If the app can't start networking, it now says why.
+
+## What changed
+Wii Turbo FTP runs its own Ethernet driver, so it first has to stop the Wii's built-in networking from using the adapter. 1.0.0 did that by temporarily switching the Wii to a saved Wi-Fi connection. 1.0.1 temporarily tells the Wii to use no connection at all. Your original settings are put back and checked when you exit, and nothing is written to the Wii's internal memory.
+
+You still need your wired connection selected and passing its connection test in Wii Settings.
+
+## Tested
+One original Wii (IOS58), Apple A1277 adapter, FAT32 USB hard drive with auxiliary power, FAT32 SD card, wired Linux PC:
+- Five minutes idle, then four 256 MiB uploads to memory only: adapter stayed connected, 11.71 to 11.82 MB/s.
+- Seven files written to SD and USB, read back and compared: all matched, no receive errors.
+
+| 256 MiB files | PC to Wii | Wii to PC |
+|---|---:|---:|
+| USB hard drive (four) | 8.04 to 10.24 MB/s | 8.13 to 8.24 MB/s |
+| SD card (one) | 8.43 MB/s | 9.16 MB/s |
+
+These tests used 1.0.1-rc1. The released boot.dol is the same code with the version labels changed.
+
+## Known issues
+- Uploads to a fairly full USB drive can pause for several seconds while the app looks for free space. The slowest upload above lost about 8 seconds this way. The transfer continues normally, and a fix is planned.
+- Some AX88772B/C adapters (USB ID 0b95:772b) may fail to get an IP address. A community fix is under review in pull request #2.
+- Other adapters, including the official Wii LAN adapter, still need testing. Please report results.
+
+## Install or update
+Extract the ZIP to the root of your SD card. **Updating:** let it replace the existing files; your `clients.txt` is kept. **New install:** in `apps/skynet-turbo-ftp-v02`, copy `clients.example.txt` to `clients.txt` and put in your PC's IP address.
+
+Use it on a trusted home network only: FTP isn't encrypted, and access is limited by IP address, not by password. Keep backups.
+
+AI-assisted: Jeremy B. (soapdishbandit) directed the project and tested on real hardware. Claude (Anthropic) wrote the 1.0.1 change; ChatGPT (OpenAI) did the 1.0.0 work. Based on libwiieth by Mitchell Vizensky, with lwIP and libogc2.
+
+---
+
 # Wii Turbo FTP — v1.0.0-public-rc1
 
 Project 80: sustained 80 Mbps PC-to-Wii storage transfer target achieved on the personal build.
