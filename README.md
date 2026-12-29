@@ -1,82 +1,122 @@
 # Wii Turbo FTP — Project 80
 
-High-speed wired FTP for Nintendo Wii homebrew, derived from Mitchell Vizensky's [libwiieth](https://github.com/hotdog-face/libwiieth).
+Transfer files between your computer and your Wii’s SD card or USB drive over **wired Ethernet**. Leave the drive plugged into the Wii. In testing, USB transfers averaged **11.39 MB/s to the Wii** and **11.73 MB/s to the PC**.
 
-**Status:** 1.2 is a community release, tested on one Wii with one adapter. Independent review and community testing are welcome. A prebuilt Homebrew Channel package is available under Releases; keep backups.
+**[Download Wii Turbo FTP v1.2 for the Homebrew Channel](https://github.com/soapdishbandit/wii-turbo-ftp/releases/download/v1.2/Wii-Turbo-FTP-1.2-HBC.zip)** · [Latest release and checksums](https://github.com/soapdishbandit/wii-turbo-ftp/releases/latest) · [Buy me a coffee](https://buymeacoffee.com/soapdishbandit)
 
-## Hardware requirements — wired Ethernet only
+[Setup](#setup) · [FTP settings](#ftp-settings) · [Troubleshooting](#troubleshooting) · [Benchmarks](#benchmarks)
 
-**A compatible Wii USB-to-Ethernet (LAN) adapter is required. Wii Turbo FTP does not transfer files over the Wii's built-in Wi-Fi.** The PC and Wii must be reachable on the same trusted local network, with the Wii connected via Ethernet. A wired PC connection is recommended for maximum throughput.
+## Before you start
 
-- Tested adapter: Apple A1277, ASIX AX88772 (USB VID:PID `0b95:7720`). Other adapters, including the official Wii LAN adapter, need community validation; not every USB Ethernet chipset is supported.
-- A wired connection must be selected and tested in Wii Settings. Since 1.0.1, no saved Wi-Fi connection is needed.
+- **Wii:** Homebrew Channel with IOS58 and AHB access, an SD card for the app, and a compatible USB Ethernet adapter. The Wii’s built-in Wi-Fi cannot carry these transfers. You don’t need a saved Wi-Fi profile.
+- **Computer:** An FTP client on the same trusted local network. For best speeds, connect the computer by Ethernet too.
+- **Storage:** A FAT32 SD card or USB drive. Back up important files first. Each file must be smaller than 4 GiB.
 
-**USB power matters:** The Wii may not reliably power both a USB-to-Ethernet adapter and a bus-powered USB hard drive simultaneously. Our tested setup needed supplemental HDD power. Prefer a self-powered HDD/enclosure with its own AC adapter, or a suitable externally powered USB solution that supplies the drive without backfeeding power into the Wii. An ordinary unpowered USB splitter does not provide additional power. If you experience disconnections, mount failures or unstable transfers, check the power supply before troubleshooting software. A separate power supply is not necessary for an HDD that already has adequate independent power.
+> [!IMPORTANT]
+> FTP traffic is unencrypted. Wii Turbo FTP checks the connecting computer’s IP address and accepts any password. Use it only on a trusted, isolated network. Never expose it to the internet or forward port 21 on your router.
 
-## Why Project 80?
-I wanted a convenient way to transfer my own game backups over my existing wired home network, without unplugging the Wii’s USB hard drive and attaching it to my computer each time. A Wii-compatible Ethernet adapter seemed like the solution, but existing FTP transfer speeds were disappointingly slow. That practical frustration became Project 80: targeting sustained 80 Mbps (10 MB/s) PC-to-Wii file transfers.
+## Setup
+
+**Updating?** Exit Wii Turbo FTP first. Extract the new Homebrew Channel ZIP to the root of your SD card and allow it to replace the app files. Your existing `clients.txt` stays in place. If your computer’s IP address has changed, update it there.
+
+### First install
+
+1. Connect the Wii’s USB Ethernet adapter. In **Wii Settings → Internet → Connection Settings**, select the wired connection and run a successful connection test.
+2. Extract the **HBC ZIP** linked above to the root of your SD card. Check that you have `SD:/apps/skynet-turbo-ftp-v02/boot.dol`.
+3. In that same folder, copy `clients.example.txt` and name the copy `clients.txt`.
+4. Open `clients.txt` and replace `192.0.2.10` with **your computer’s local IPv4 address**. Save the file. You can list up to 16 trusted computers, one address per line. Wildcards aren’t supported.
+5. Put the SD card back in the Wii, launch **Wii Turbo FTP** from the Homebrew Channel and press **A**. Wait for the Wii to display its IP address.
+
+## FTP settings
+
+**The PC’s address goes in `clients.txt`. The Wii’s address goes in your FTP client.**
+
+| Setting | What to enter |
+|---|---|
+| Host | The IP address shown on the TV |
+| Port | `21` |
+| Protocol | FTP, plain connection |
+| Login | Anonymous. If prompted, use `anonymous` and a placeholder password. |
+| Connection mode | Passive |
+| Transfer type | Binary |
+
+Choose the Wii’s SD card or USB drive in your FTP client. **Upload** sends files from the PC to the Wii. **Download** copies files from the Wii to the PC. The Wii dashboard shows transfer progress and free space.
+
+**When finished**, wait for transfers to complete, disconnect the FTP client and press **HOME** on the Wii Remote or **START** on a GameCube controller. Wait for shutdown to finish before unplugging anything. Restart the Wii if you see a shutdown warning.
+
+## Troubleshooting
+
+| Problem | What to check |
+|---|---|
+| FTP is disabled or the PC can’t connect | Check that the file is named `clients.txt`, not `clients.txt.txt`. An empty, missing or invalid file disables FTP. Confirm the PC’s current IPv4 address is listed. |
+| Automatic handoff fails | Select one wired connection in Wii Settings and run its connection test again. Since v1.0.1, no second connection is required. |
+| The Wii doesn’t get an IP address | Check the cable, adapter and router’s DHCP service. v1.2 includes a fix for AX88772B/C adapters with USB ID `0b95:772b`. |
+| The USB drive disconnects or won’t mount | Check drive power first. The Wii may struggle to power both the drive and adapter. Use a self-powered drive or a suitable external supply that won’t feed power back into the Wii. An unpowered splitter adds no power. |
+| A drive or shutdown error appears | Stop transfers and check `error-log.txt` next to `clients.txt` on the SD card. Restart the Wii after a shutdown warning. |
+
+The **Apple A1277** (ASIX AX88772, `0b95:7720`) is the adapter tested for this release. Other adapters, including the official Wii LAN adapter, and SD-only setups need more testing. [Report a problem or share your results](https://github.com/soapdishbandit/wii-turbo-ftp/issues) with your adapter model, storage type and app version. Review any logs for private information before posting.
+
+## What changed in v1.2
+
+- Faster uploads to USB drives and a fix for pauses during large downloads.
+- More time for sleeping drives to wake up, with one retry after a failed drive command.
+- Better drive error reporting and clearer messages when the Wii can’t obtain an IP address.
+
+[Read the full v1.2 release notes](https://github.com/soapdishbandit/wii-turbo-ftp/releases/tag/v1.2)
 
 ## Benchmarks
-Average speeds in MB/s for whole transfers, start to finish, measured December 29, 2026 (1.1.0 figures: December 27):
 
-| 256 MiB files | 1.1.0 | **1.2** | Change |
-|---|---:|---:|---:|
-| PC to USB hard drive | 10.54 | **11.39** | +8% |
-| USB hard drive to PC | 11.72 | **11.73** | same |
-| PC to SD card | 8.48 | **8.55** | same |
-| SD card to PC | 11.73 | **11.73** | same |
+Average speeds in **MB/s** for complete 256 MiB transfers, including startup and completion time.
 
-| One 2,000 MiB file, 1.2 | MB/s |
-|---|---:|
-| PC to USB hard drive | **11.45** |
-| USB hard drive to PC | **11.85** |
+| Direction | v1.1.0 | v1.2 |
+|---|---:|---:|
+| PC → Wii USB drive | 10.54 | **11.39** |
+| Wii USB drive → PC | 11.72 | **11.73** |
+| PC → Wii SD card | 8.48 | **8.55** |
+| Wii SD card → PC | 11.73 | **11.73** |
 
-- The most 100 Mbps Ethernet can carry is about 11.87 MB/s.
-- 1.2 figures average three runs for the hard drive and two for the SD card; the 2,000 MiB file ran once. Every file was read back and matched, with no network or drive errors.
-- Tested on one original Wii (IOS58) with an Apple A1277 adapter, a FAT32 USB hard drive with extra power, a FAT32 SD card and a wired Linux PC. Your results will depend on your hardware.
+A separate **2,000 MiB** file uploaded to the USB drive at **11.45 MB/s** and downloaded at **11.85 MB/s** in one round trip. Every benchmark file matched on readback.
 
-## Features
-- SD and FAT32 USB storage, live transfer dashboard and free-space reporting.
-- Direct ASIX USB Ethernet driver and lwIP; two queued sends for downloads, faster USB controller timing during USB drive transfers (restored on exit), and buffered storage I/O.
-- Sleeping USB drives get time to wake, and a failed drive command is repeated once.
-- Problems are saved to `error-log.txt` on the SD card.
-- Temporary native network configuration handoff and restoration, with no persistent profile writes.
-- Manual A startup; HOME/START safe shutdown.
-- Client IPv4 allowlist. This is not password authentication; FTP is plaintext. Trusted isolated LAN only. Never expose to the internet.
+I tested on one original Wii running IOS58 with an Apple A1277, a FAT32 USB hard drive with supplemental power, a FAT32 SD card and a wired Linux PC. The v1.2 figures average three USB runs and two SD runs per direction on December 29, 2026. The v1.1.0 results are from December 27. Your hardware may give different results.
 
-## Performance setup
-For best performance, enable IEEE 802.3x Ethernet flow control (pause frames) on the relevant wired switch ports if supported. Verify 100 Mbps full duplex. Results depend on the adapter, switch, client and storage; flow control is a tuning recommendation, not a universal requirement or a guarantee.
+<details>
+<summary>Performance tips and how it works</summary>
 
-## Build and installation (experimental)
-See BUILD.md. Download the release ZIP and extract its apps folder to the SD card root. Alternatively build from source and copy the resulting wiieth-turboftp.dol as boot.dol along with meta.xml, icon.png and clients.example.txt into apps/skynet-turbo-ftp-v02. Copy clients.example.txt to clients.txt in apps/skynet-turbo-ftp-v02 and replace the documentation example address with your trusted computer's actual IPv4 address. Missing or malformed configuration disables FTP. The handoff requires exactly one selected connection, wired and tested, and temporarily tells the Wii to use no interface of its own; ambiguous configurations fail closed. An already selected wireless profile has a separate no-op path, not broadly hardware-tested. Launch via HBC with IOS58/AHB access, press A, connect to displayed IP on port 21 in passive binary mode. SITE XSIZE followed by byte count supplies an expected upload size for progress percentage and ETA. Keep backups; don't unplug during I/O. Restart the Wii after any shutdown warning.
+Check that the adapter negotiated 100 Mbps full duplex. If your switch supports IEEE 802.3x flow control, you can try enabling it on the relevant ports. It’s optional.
 
-Only one adapter/console/storage combination has been validated. Other adapters, SD-only operation and profile configurations need testing. FAT32 individual file size limit applies.
+Wii Turbo FTP uses a direct ASIX USB Ethernet driver, lwIP, buffered storage and two queued sends for downloads. It temporarily changes the Wii’s active network configuration and uses faster USB controller timing during USB drive transfers. It restores the original settings on exit without writing permanent network profiles.
 
-## Roadmap: Wii Turbo FTP Manager (planned PC companion)
+Clients can send `SITE XSIZE` followed by the expected byte count before an upload to enable percentage and time estimates. Leave experimental tuning commands for controlled testing.
 
-A separate desktop companion application is planned to make transferring personally owned Wii and GameCube backups easier. An early private prototype exists; the public companion app is not included in this release.
+</details>
 
-Planned features:
-- Browse local backups and queue transfers to the Wii's SD card or USB drive.
-- Convert Dolphin RVZ images to ISO using DolphinTool; convert supported Wii images to WBFS when appropriate using a compatible conversion utility.
-- Automatically stage files in compatible folder layouts, with FAT32-aware size checks and split WBFS support where needed.
-- Show conversion and transfer progress, estimated time remaining, and optional SHA-256 verification.
-- Simplify connection setup and avoid unplugging the Wii's storage for routine transfers.
+## Why Project 80?
 
-These are roadmap goals, not features of the currently downloadable Wii app. No game files will be distributed.
+I wanted to copy my own game backups without unplugging the Wii’s hard drive every time. My original goal was sustained uploads of **80 Mbps (10 MB/s)** over my home network. That’s where the name came from.
 
-## Support the project
+## Planned PC companion
 
-Wii Turbo FTP is free and open source. If you find it useful and would like to support future development, hardware testing, or the planned desktop companion, [buy me a coffee](https://buymeacoffee.com/soapdishbandit). Contributions are entirely optional; no features are locked behind payments. Thank you!
+Wii Turbo FTP Manager is an early private prototype. It isn’t included in the Wii download. The plan is to browse and queue personally owned backups, organize Wii and GameCube folders, and show progress and estimated time remaining. Planned features include RVZ-to-ISO conversion with DolphinTool, compatible Wii-to-WBFS conversion, FAT32 size checks, split WBFS files and optional SHA-256 verification. No game files will be distributed.
+
+## Support and development
+
+Wii Turbo FTP is free and open source. [Buy me a coffee](https://buymeacoffee.com/soapdishbandit) if you’d like to support hardware testing and development. Every feature is free.
+
+For source builds, see [Build instructions](BUILD.md) and the [release checklist](PUBLIC-RELEASE-GATE.md). Independent code review and hardware testing are welcome.
 
 ## Credits and development disclosure
-Jeremy B. (soapdishbandit) — project creator/maintainer, requirements, direction, extensive hands-on testing on original hardware, repeated launch and transfer cycles, performance observations and validation. ChatGPT (OpenAI) — AI-assisted implementation and the substantial code changes, debugging, optimization, build scripts and documentation, directed and tested by Jeremy. Claude (Anthropic) — AI-assisted implementation of the 1.0.1 network handoff, the 1.1.0 and 1.2 speed changes, the USB drive fixes, and their tests. This is a heavily AI-assisted project; human hardware testing is not a substitute for independent source review.
 
-- Mitchell Vizensky (hotdog-face): original libwiieth and WIIZARD project; Ethernet driver and networking foundation.
-- wei134102: AX88772B/C receive fix and clearer IP address timeout (pull request #2).
+- **Jeremy B. (soapdishbandit)** created and maintains the project, directed development and tested it on original hardware.
+- **ChatGPT (OpenAI)** assisted with implementation, debugging, optimization, build scripts and documentation.
+- **Claude (Anthropic)** assisted with the v1.0.1 network handoff, v1.1.0 and v1.2 performance improvements, USB drive fixes and tests.
+
+Development relied heavily on AI assistance. Hardware testing doesn’t replace independent source review.
+
+- Mitchell Vizensky (hotdog-face): original [libwiieth](https://github.com/hotdog-face/libwiieth) and WIIZARD project, which provided the Ethernet driver and networking foundation.
+- wei134102: AX88772B/C receive fix and clearer IP address timeout ([pull request #2](https://github.com/soapdishbandit/wii-turbo-ftp/pull/2)).
 - Extrems and libogc2 contributors, including Sven Peter, Michael Wiedenbauer (shagkur), Dave Murphy (WinterMute), tueidj, rodries and Tantric: underlying libraries and original USB mass-storage implementation. Modified storage driver retains its original notice.
 - lwIP contributors: TCP/IP stack.
 - devkitPro contributors: development toolchain.
-- WiiXplorer/FTPii contributors: inspiration and native-network comparison tool, not a claim that their FTP source was reused.
+- WiiXplorer/FTPii contributors: inspiration and a native-network comparison tool. Wii Turbo FTP does not claim to reuse their FTP source.
 
-See LICENSE, lwip/COPYING and third_party for existing notices. Experimental SITE tuning commands remain in the code; avoid using them outside controlled testing. The binary ZIP includes additional linked-library notices and the release includes pinned dependency sources. This is a practical notice review, not a legal certification. See BUILD.md and PUBLIC-RELEASE-GATE.md. No endorsement by upstream developers implied.
+See [LICENSE](LICENSE), [lwIP’s license](lwip/COPYING) and [third-party notices](third_party). The HBC ZIP includes additional library notices. The release also includes pinned dependency sources. This notice review is informational and does not imply legal certification or upstream endorsement.
