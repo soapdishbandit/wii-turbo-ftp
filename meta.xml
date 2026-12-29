@@ -1,2 +1,25 @@
-<?xml version='1.0' encoding='utf-8'?>
-<app version="1"><name>Wii Turbo FTP</name><coder>Project 80; based on libwiieth by Mitchell Vizensky</coder><version>1.1.0</version><short_description>High-speed wired FTP for Wii</short_description><long_description>Fast file transfers between your PC and Wii over wired Ethernet. Supports SD and USB storage, live progress and transfer statistics. Benchmarks, Dec 27 2026: USB drive to PC 11.7 MB/s, PC to USB drive 10.5, SD to PC 11.7, PC to SD 8.5, on one tested setup. Known issue: if a USB drive has been idle for several minutes, reopen the app before uploading. Trusted LAN only; configure clients.txt before use. Based on libwiieth, lwIP and libogc2.</long_description><ahb_access /><release_date>20261227000000</release_date></app>
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<app version="1">
+  <name>Wii Turbo FTP</name>
+  <coder>Project 80; based on libwiieth by Mitchell Vizensky</coder>
+  <version>1.2</version>
+  <release_date>20261229000000</release_date>
+  <short_description>High-speed wired FTP for Wii</short_description>
+  <long_description>Fast wired file transfers between your PC and Wii.
+
+Features:
+- Wii to PC: up to 11.7 MB/s
+- PC to Wii: up to 11.4 MB/s
+- Works with SD cards and USB drives
+- Live speed and progress on screen
+- Wakes sleeping USB drives safely
+- No Wi-Fi setup needed
+
+Before you start:
+- Needs a USB Ethernet adapter
+- Add your PC's IP address to clients.txt
+- Use on a trusted home network only
+
+Based on libwiieth, lwIP and libogc2.</long_description>
+  <ahb_access/>
+</app>

@@ -35,7 +35,11 @@
 #define USB_BLOCK (64*1024)
 #define FATMAX UINT64_C(4294967295)
 static volatile int stopping;
+#ifndef TURBO_VERSION
+#define TURBO_VERSION "1.2"
+#endif
 static int sd_ok, usb_ok;
+#include "problem_log.h"
 static unsigned int ip;
 static char ipstr[16];
 static unsigned char transfer_buf[BUFSIZE] __attribute__((aligned(32)));
@@ -91,6 +95,7 @@ static unsigned ram_lab;
  * No NCDWriteConfig (6), ISFS writes, or IOS modifications. Real IOS semantics
  * are experimental. Preserve exact original bytes, restore on every exit. */
 #include "ncd_plan.h"
+#include "ehci_tick.h"
 #define NCD_SLOT 7040u
 /* A uses NCD_NONE, so no saved Wi-Fi profile is needed. Passed the RAM lab on IOS58
  * (Dec 27, 2026). Debug 2 / Y keeps the 1.0.0 saved Wi-Fi handoff for comparison. */
@@ -234,7 +239,7 @@ static void refresh_dashboard_space(const char *v){
 static void dashboard(void){
     printf("\x1b[2J\x1b[0;0H");dashboard_ready=true;
     dash_line(0,"  " UI_GREEN "WII TURBO FTP" UI_WHITE);
-    dash_line(1,"  v1.1.0 | %s",ram_lab==LAB_NONE?"RAM Lab: No Interface":ram_lab==LAB_PLACEHOLDER?"RAM Lab: Placeholder Wi-Fi":ram_lab==2?"RAM NCD Handoff Lab":ram_lab==1?"RAM USB Timeline Lab":"Ready");
+    dash_line(1,"  v" TURBO_VERSION " | %s",ram_lab==LAB_NONE?"RAM Lab: No Interface":ram_lab==LAB_PLACEHOLDER?"RAM Lab: Placeholder Wi-Fi":ram_lab==2?"RAM NCD Handoff Lab":ram_lab==1?"RAM USB Timeline Lab":"Ready");
     dash_line(2,"  ----------------------------------------------");
     dash_sd_space();
     dash_space();
@@ -249,6 +254,7 @@ static void dashboard(void){
     if(ram_lab>=2){dash_line(20,"  NCD profile %u -> %u | %s",ncd_from,ncd_to,ncd_noop?"Wi-Fi already active":"Temporary handoff");dash_line(21,"  Active verified=%d | restore=%s",(int)ncd_verify,ncd_restore_needed?"armed":"not needed");}
 }
 static void log_line(const char *line) {
+    if(!strncmp(line,"turbo:",6)&&(strstr(line,"down")||strstr(line,"MDIO")))turbo_problem("%s",line);
     if(!ui_debug&&!strncmp(line,"wiieth: adapter up:",19))return;
     int mbps;char duplex[8];
     if(sscanf(line,"turbo: link up, %d Mbit/s %7s duplex",&mbps,duplex)==2){
@@ -380,6 +386,7 @@ extern void turbo_txpipe_diag(char *,int);
  * Holds one 128 KiB window. Any overlapping write drops it before and after the write. */
 #define RA_SECTORS 256u
 static u8 *ra_buf;static bool ra_on,ra_valid;static mutex_t ra_lock=LWP_MUTEX_NULL;
+extern void turbo_readbulk_set(unsigned);extern unsigned turbo_readbulk_get(void);
 static sec_t ra_first,ra_next;static unsigned ra_run,ra_fills,ra_hits,ra_drops;
 static void ra_init(void){
     if(SYS_GetArena2Size()<2u*1024u*1024u||LWP_MutexInit(&ra_lock,false)!=0)return;
@@ -401,7 +408,11 @@ static bool ra_read(DISC_INTERFACE *disc,sec_t lba,sec_t count,void *buf){
         ra_run=lba==ra_next?ra_run+1:0;ra_next=lba+count;
         bool inside=ra_valid&&lba>=ra_first&&lba+count<=ra_first+RA_SECTORS;
         if(!inside&&ra_run>=4&&lba+RA_SECTORS<=disc->numberOfSectors){
+            /* Downloads use 63.5 KiB USB reads. The window fails with those every time (seen Dec 29, 2026:
+             * a pause of over a second per 32 MB), so it always uses the standard 16 KiB. Same thread as the download. */
+            unsigned bulk=turbo_readbulk_get();turbo_readbulk_set(16384);
             ra_valid=disc->readSectors(disc,lba,RA_SECTORS,ra_buf);ra_first=lba;
+            turbo_readbulk_set(bulk);
             if(ra_valid){++ra_fills;inside=true;}
         }
         if(inside){memcpy(buf,ra_buf+(size_t)(lba-ra_first)*512u,(size_t)count*512u);++ra_hits;hit=true;}
@@ -423,7 +434,44 @@ static void *cpu_meter(void *unused){
 static void cpu_reset(void){cpu_idle=0;cpu_since=gettime();}
 /* Measured Dec 27, 2026: downloads need two sends queued in IOS; uploads do best with one,
  * and with drive writes spread to 18 MB/s instead of full-speed bursts. */
-static unsigned tx_pipe_depth=2,up_tx_depth=1,up_rate=18000;
+/* USB controller tick. IOS lets the controller report finished transfers once per 1 ms; 0.25 ms cuts
+ * the waiting between drive commands. Measured Dec 29, 2026: hard drive uploads 10.5 -> 11.4 MB/s,
+ * with two receives always waiting. With only one waiting it stalls badly, hence the floor.
+ * The SD card is the opposite: 0.25 ms costs it 1 MB/s up and 2.8 MB/s down. So the tick follows the
+ * storage each transfer uses, is only written when that changes, and is put back on exit. */
+#define TICK_IOS 8u
+#define TICK_FAST 2u
+extern void turbo_rx_depth_floor(int);
+extern const char *asix_close_note(void);
+static volatile bool tick_fast,tick_touched,tick_ok;static bool tick_manual;
+static int tick_set(unsigned itc){
+    if(itc==TICK_FAST){turbo_rx_depth_floor(2);turbo_rx_depth(2);}
+    tick_fast=false; /* first, so tick_check never sees half a change */
+    int r=ehci_set_itc(itc);tick_touched=true;
+    tick_fast=r==0&&itc==TICK_FAST;
+    if(r==0&&itc!=TICK_FAST)turbo_rx_depth_floor(1);
+    return r;
+}
+static void tick_begin(void){
+    ehci_view v=ehci_look();
+    if(!v.sane||EHCI_ITC(v.cmd)!=TICK_IOS){turbo_problem("fast USB timing not used: ahb=%d cmd=%08x sts=%08x",v.ahb,(unsigned)v.cmd,(unsigned)v.sts);return;}
+    tick_ok=true;
+}
+/* FTP thread, between transfers. */
+static void tick_for(bool usb){
+    if(!tick_ok||tick_manual||tick_fast==usb)return;
+    int r=tick_set(usb?TICK_FAST:TICK_IOS);
+    if(r){tick_ok=false;turbo_problem("USB timing change not accepted (%d)",r);if(tick_set(TICK_IOS))turbo_problem("USB timing not put back");}
+}
+/* Once a second, needs two in a row: if IOS put its own value back, return to the matching receive settings. */
+static void tick_check(void){
+    static unsigned wrong;
+    ehci_view v=ehci_look();
+    if(!tick_fast||!v.ahb||EHCI_ITC(v.cmd)==TICK_FAST)wrong=0;
+    else if(++wrong>=2){tick_ok=tick_fast=false;turbo_rx_depth_floor(1);turbo_problem("USB timing was changed by the system: cmd=%08x",(unsigned)v.cmd);}
+}
+static bool tick_end(void){return EHCI_ITC(ehci_look().cmd)==TICK_IOS||tick_set(TICK_IOS)==0;}
+static unsigned tx_pipe_depth=2,up_tx_depth=1,up_rate=18000;static bool up_auto=true;
 static struct {u64 fill_us, wait_us, write_us, sector_us, sector_bytes, finish_us; unsigned jobs, calls, sector_calls, sector_max_us, write_max_us, errors; u64 slow_lba, slow_count, slow_before_bytes; unsigned over50,over100,over500;} storage_prof;
 static struct {u64 read_us,flush_us,other_max,offset,slow_read,slow_write,slow_flush;unsigned reads,flushes,slow_reads,slow_writes,slow_flushes;} fs_prof;
 static size_t usb_write_batch=USB_WRITE_BATCH;
@@ -447,6 +495,11 @@ extern void turbo_contention_diag(char *,int);
 extern void turbo_align_diag(char *,int);
 static unsigned last_priority=55;
 static DISC_INTERFACE traced;
+extern void turbo_retry_diag(char *,int);
+#ifdef TURBO_FAULT
+extern void turbo_usb_fault(unsigned);
+#endif
+static unsigned usb_slowest_us; /* longest single drive command since launch */
 struct write_job { FILE *f; unsigned char *buf; size_t n; int error; };
 static void *write_behind(void *arg) {
     struct write_job *j=arg;
@@ -801,9 +854,9 @@ static void client(int c,unsigned int peer) {
     unsigned hdd_pace_us=0;turbo_rolling_pace_set(0);
     unsigned hdd_adapt=0;turbo_adapt_set(0);
     unsigned contention=0;contention_active=0;turbo_contention_set(0);
-    unsigned hdd_rxphase=2;rxphase_active=0;
+    unsigned hdd_rxphase=2;bool rxphase_auto=true;rxphase_active=0;
     unsigned display=1;uint64_t expected_upload=0;
-    int pasv=-1,logged=0,binary=1;uint64_t rest=0;reply(c,220,"Wii Turbo FTP 1.1.0; LAN only");
+    int pasv=-1,logged=0,binary=1;uint64_t rest=0;reply(c,220,"Wii Turbo FTP " TURBO_VERSION "; LAN only");
     while(!stopping) {
         turbo_rx_depth(2);
         int l=get_line(c,line,sizeof line);if(l==-2){reply(c,500,"Line too long");continue;}if(l<0)break;
@@ -844,7 +897,7 @@ static void client(int c,unsigned int peer) {
             unsigned mode;char extra;
             if(arg[10]){
                 if(sscanf(arg+11,"%u %c",&mode,&extra)!=1||mode>3){reply(c,501,"HDDRXPHASE 0=fixed1 1=fixed2 2=busy2/idle1 3=busy1/idle2");continue;}
-                hdd_rxphase=mode;
+                hdd_rxphase=mode;rxphase_auto=false;
             }
             reply(c,200,"mode=%u session optimized USB uploads only",hdd_rxphase);continue;
         }
@@ -988,7 +1041,7 @@ static void client(int c,unsigned int peer) {
         if(!strcmp(line,"SITE")&&(!strcmp(arg,"UPLAB")||!strncmp(arg,"UPLAB ",6))){
             /* USB uploads: Ethernet send depth, then drive write rate in KB/s (0 = original bursts). */
             unsigned t,r;char extra,d[96];
-            if(arg[5]){if(sscanf(arg+6,"%u %u %c",&t,&r,&extra)!=2||t<1||t>3||(r&&(r<8000||r>30000))){reply(c,501,"UPLAB tx_depth(1-3) rate_kb(0 or 8000-30000)");continue;}up_tx_depth=t;up_rate=r;}
+            if(arg[5]){if(sscanf(arg+6,"%u %u %c",&t,&r,&extra)!=2||t<1||t>3||(r&&(r<8000||r>30000))){reply(c,501,"UPLAB tx_depth(1-3) rate_kb(0 or 8000-30000)");continue;}up_tx_depth=t;up_rate=r;up_auto=false;}
             turbo_write_rate_diag(d,sizeof d);reply(c,200,"up_tx=%u up_rate=%u %s",up_tx_depth,up_rate,d);continue;
         }
         if(!strcmp(line,"SITE")&&(!strcmp(arg,"READAHEAD")||!strcmp(arg,"READAHEAD 0")||!strcmp(arg,"READAHEAD 1"))){
@@ -1011,6 +1064,17 @@ static void client(int c,unsigned int peer) {
             }
             reply(c,200,"on=%d idle_us=%" PRIu64 " elapsed_us=%" PRIu64,cpu_on,(uint64_t)ticks_to_microsecs(cpu_idle),(uint64_t)ticks_to_microsecs(gettime()-cpu_since));continue;
         }
+        if(!strcmp(line,"SITE")&&!strcmp(arg,"EHCI")){
+            ehci_view v=ehci_look();
+            reply(c,200,"ahb=%d sane=%d itc=%u fast=%d lab=%u usb_mounted=%d cmd=%08x sts=%08x",v.ahb,v.sane,EHCI_ITC(v.cmd),tick_fast,ram_lab,usb_ok,(unsigned)v.cmd,(unsigned)v.sts);continue;
+        }
+        if(!strcmp(line,"SITE")&&(!strcmp(arg,"TICK 2")||!strcmp(arg,"TICK 8"))){
+            tick_manual=true;int r=tick_set(arg[5]-'0');reply(c,r?451:200,"result=%d itc=%u fast=%d",r,EHCI_ITC(ehci_look().cmd),tick_fast);continue;
+        }
+        if(!strcmp(line,"SITE")&&!strcmp(arg,"USBRETRY")){char d[120];turbo_retry_diag(d,sizeof d);reply(c,200,"%s slowest_us=%u",d,usb_slowest_us);continue;}
+#ifdef TURBO_FAULT
+        if(!strcmp(line,"SITE")&&!strncmp(arg,"USBFAULT ",9)&&arg[9]=='1'&&!arg[10]){turbo_usb_fault(arg[9]-'0');reply(c,200,"armed=%c",arg[9]);continue;}
+#endif
         if(!strcmp(line,"SITE")&&!strcmp(arg,"USBGEOM")){
             reply(c,200,"sectors=%" PRIu64 " sector_bytes=%u block_sectors=%u capacity_bytes=%" PRIu64,(uint64_t)traced.numberOfSectors,(unsigned)traced.bytesPerSector,(unsigned)traced.sectorsPerBlock,(uint64_t)traced.numberOfSectors*traced.bytesPerSector);continue;
         }
@@ -1219,6 +1283,9 @@ static void client(int c,unsigned int peer) {
             bool qlab=writing&&!strncmp(v,"/usb1/skynet-queuelab-",22)&&strlen(v)==58&&!strcmp(v+strlen(v)-4,".tmp")&&!offset&&!exists;
             for(size_t i=22;qlab&&i<54;i++)if(!isxdigit((unsigned char)v[i]))qlab=false;
             bool optimized=writing&&!offset&&!exists&&!strncmp(v,"/usb1/",6)&&strncmp(v,"/usb1/skynet-",13)!=0&&burst_fits(6144u*1024u,3);
+            tick_for(!strncmp(v,"/usb1/",6));
+            if(rxphase_auto)hdd_rxphase=tick_fast?1:2;
+            if(up_auto)up_rate=tick_fast?0:18000;
             turbo_rx_depth(optimized?(hdd_rxphase==1||hdd_rxphase==3?2:1):writing?(qlab||write_rx_depth==2?write_rx_depth:3):2);
             int d=open_data(c,&pasv,peer);if(d<0)continue;
             if(writing){memset(&rxphase_prof,0,sizeof rxphase_prof);memset(&ring_contention,0,sizeof ring_contention);memset(&uptrace,0,sizeof uptrace);last_mem2=0;memset(&storage_prof,0,sizeof storage_prof);memset(&fs_prof,0,sizeof fs_prof);memset(&worker_prof,0,sizeof worker_prof);turbo_bot_reset();turbo_queue_reset();memset(&burst_prof,0,sizeof burst_prof);}
@@ -1280,7 +1347,7 @@ static void client(int c,unsigned int peer) {
             if(writing)storage_prof.finish_us=ticks_to_microsecs(gettime()-finish_start);
             closefd(&d);
             progress_update(done,true);
-            if(ok&&!stopping){++session_files;session_bytes+=done-offset;session_us+=ticks_to_microsecs(gettime()-progress.start);}else ++session_failed;
+            if(ok&&!stopping){++session_files;session_bytes+=done-offset;session_us+=ticks_to_microsecs(gettime()-progress.start);}else{++session_failed;turbo_problem("%s stopped after %llu bytes: %s%s",writing?"upload":"download",(unsigned long long)(done-offset),v,stopping?" (app closing)":"");}
             if(dashboard_ready&&!ui_debug){
                 if(!display){dash_line(10,"  %s | %llu bytes",direction(writing),(unsigned long long)done);dash_line(11,"  Progress display disabled");}
                 dash_line(12,"  %s",ok&&!stopping?UI_GREEN "TRANSFER COMPLETE" UI_WHITE:UI_RED "TRANSFER INTERRUPTED" UI_WHITE);dash_stats();dash_line(17,"");
@@ -1288,6 +1355,7 @@ static void client(int c,unsigned int peer) {
             else printf("  %s | %" PRIu64 " bytes | %s\n",direction(writing),done,ok&&!stopping?UI_GREEN "OK" UI_WHITE:UI_RED "FAILED" UI_WHITE);
             if(!stopping)reply(c,ok?226:426,ok?"Transfer complete":"Transfer interrupted; partial file retained");
             if(!stopping&&writing)refresh_dashboard_space(v);
+            if(!ok)problem_save();
             continue;
         }
         reply(c,502,"Command not implemented");
@@ -1305,7 +1373,7 @@ static void *ftp_thread_body(void *unused){
         // For these two allowed hosts, pin data channels to the control peer below.
         unsigned int remote=ntohl(turbo_last_peer);
         ui_peer=remote;if(!ui_debug){dash_peer();dash_line(17,"");}else printf("  Client: %u.%u.%u.%u\n",remote>>24,(remote>>16)&255,(remote>>8)&255,remote&255);
-        client(c,turbo_last_peer);closefd(&c);ui_peer=0;if(!ui_debug){dash_peer();dash_line(17,"");}
+        client(c,turbo_last_peer);closefd(&c);problem_save();ui_peer=0;if(!ui_debug){dash_peer();dash_line(17,"");}
     }
     closefd(&ls);return NULL;
 }
@@ -1327,7 +1395,8 @@ static bool trace_insert(DISC_INTERFACE *d){
 }
 static bool trace_read(DISC_INTERFACE *d,sec_t lba,sec_t count,void *buf){
     u64 t=gettime();bool ok=ra_read(&__io_usbstorage,lba,count,buf)||__io_usbstorage.readSectors(&__io_usbstorage,lba,count,buf);
-    fs_prof.read_us+=ticks_to_microsecs(gettime()-t);++fs_prof.reads;
+    unsigned us=(unsigned)ticks_to_microsecs(gettime()-t);if(us>usb_slowest_us)usb_slowest_us=us;
+    fs_prof.read_us+=us;++fs_prof.reads;
     if(!ok&&badread++<4)printf("USB READ LBA %" PRIu64 " n %" PRIu64 " %.3fs FAIL\n",(uint64_t)lba,(uint64_t)count,((double)ticks_to_microsecs(gettime()-t)/1e6));
     return ok;
 }
@@ -1337,6 +1406,7 @@ static bool trace_write(DISC_INTERFACE *d,sec_t lba,sec_t count,const void *buf)
     u64 t=gettime();bool ok=__io_usbstorage.writeSectors(&__io_usbstorage,lba,count,buf);
     ra_drop(lba,count);
     unsigned us=(unsigned)ticks_to_microsecs(gettime()-t);
+    if(us>usb_slowest_us)usb_slowest_us=us;
     if(us>storage_prof.sector_max_us){storage_prof.sector_max_us=us;storage_prof.slow_lba=lba;storage_prof.slow_count=count;storage_prof.slow_before_bytes=storage_prof.sector_bytes;}
     if(us>=50000)++storage_prof.over50;
     if(us>=100000)++storage_prof.over100;
@@ -1349,8 +1419,8 @@ static bool trace_flush(DISC_INTERFACE *d){u64 t=gettime();bool ok=__io_usbstora
 static bool trace_shutdown(DISC_INTERFACE *d){return __io_usbstorage.shutdown(&__io_usbstorage);}
 static bool trace_erase(DISC_INTERFACE *d,sec_t a,sec_t n){return false;}
 int main(void){
-    video_init();WPAD_Init();PAD_Init();
-    printf("\n  ================================\n  " UI_GREEN "WII TURBO FTP" UI_WHITE "\n  v1.1.0\n  ================================\n");
+    video_init();WPAD_Init();PAD_Init();problem_init();
+    printf("\n  ================================\n  " UI_GREEN "WII TURBO FTP" UI_WHITE "\n  v" TURBO_VERSION "\n  ================================\n");
     printf("  A: Start FTP   B: Debug options\n  HOME: Exit\n");
     for(;;){
         WPAD_ScanPads();PAD_ScanPads();
@@ -1425,9 +1495,10 @@ int main(void){
     }
     else{
         snprintf(ipstr,sizeof ipstr,"%u.%u.%u.%u",ip>>24,(ip>>16)&255,(ip>>8)&255,ip&255);
+        if(!ram_lab)tick_begin();
         lwp_t t;if(LWP_CreateThread(&t,ftp_thread,NULL,NULL,48*1024,50)==0){
             u64 last_sample=0;
-            while(!quit_pressed()){if(ticks_to_microsecs(gettime()-last_sample)>=1000000u){last_sample=gettime();usb_timeline_poll();}VIDEO_WaitVSync();}
+            while(!quit_pressed()){if(ticks_to_microsecs(gettime()-last_sample)>=1000000u){last_sample=gettime();usb_timeline_poll();tick_check();}VIDEO_WaitVSync();}
             stopping=1;dashboard_ready=false;
             printf("\x1b[2J\x1b[0;0H\n\n  " UI_GREEN "WII TURBO FTP" UI_WHITE "\n  Shutting down safely...\n\n  Closing FTP; finishing current operation...\n");
             for(unsigned i=0;!ftp_finished;i++){
@@ -1439,10 +1510,13 @@ int main(void){
         }else{printf("FTP thread creation failed\n");while(!quit_pressed())VIDEO_WaitVSync();}
     }
     bool clean=true;
-    if(usb_ok){bool unmounted=fatUnmount("usb");clean&=unmounted;printf("  %s\n",unmounted?UI_GREEN "[OK] USB storage unmounted" UI_WHITE:UI_RED "[!] USB unmount failed" UI_WHITE);}
+    if(usb_ok){bool unmounted=fatUnmount("usb");clean&=unmounted;if(!unmounted)turbo_problem("USB unmount failed");printf("  %s\n",unmounted?UI_GREEN "[OK] USB storage unmounted" UI_WHITE:UI_RED "[!] USB unmount failed" UI_WHITE);}
+    problem_save();
+    if(tick_touched){bool back=tick_end();clean&=back;if(!back)turbo_problem("USB timing not restored");printf("  %s\n",back?UI_GREEN "[OK] USB timing restored" UI_WHITE:UI_RED "[!] USB timing not restored; power-cycle the Wii" UI_WHITE);}
+    if(started){printf("  Closing Ethernet...\n");bool stopped=wiieth_stop(5000);clean&=stopped;if(!stopped)turbo_problem("Ethernet shutdown incomplete: %s",asix_close_note());printf("  %s\n",stopped?UI_GREEN "[OK] Ethernet workers stopped" UI_WHITE:UI_RED "[!] Ethernet shutdown incomplete" UI_WHITE);}
+    if(ram_lab!=1){bool restored=ncd_restore();clean&=restored;if(!restored)turbo_problem("network settings restore not confirmed");printf("  %s\n",restored?UI_GREEN "[OK] Native network configuration restored" UI_WHITE:UI_RED "[!] Network restore unverified; restart Wii" UI_WHITE);}
+    problem_save();
     if(sd_ok){bool unmounted=fatUnmount("sd");clean&=unmounted;printf("  %s\n",unmounted?UI_GREEN "[OK] SD card unmounted" UI_WHITE:UI_RED "[!] SD unmount failed" UI_WHITE);}
-    if(started){printf("  Closing Ethernet...\n");bool stopped=wiieth_stop(5000);clean&=stopped;printf("  %s\n",stopped?UI_GREEN "[OK] Ethernet workers stopped" UI_WHITE:UI_RED "[!] Ethernet shutdown incomplete" UI_WHITE);}
-    if(ram_lab!=1){bool restored=ncd_restore();clean&=restored;printf("  %s\n",restored?UI_GREEN "[OK] Native network configuration restored" UI_WHITE:UI_RED "[!] Network restore unverified; restart Wii" UI_WHITE);}
     printf("\n  %s\n",clean?UI_GREEN "Shutdown complete." UI_WHITE:UI_YELLOW "Shutdown reported warnings." UI_WHITE);
     printf("  Returning to loader...\n");
     usleep(clean?1500000:6000000);

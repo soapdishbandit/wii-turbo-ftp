@@ -1,3 +1,47 @@
+# Wii Turbo FTP v1.2
+
+**Uploads to USB drives now run at about 96% of the adapter's full speed, a 2 GB download reached 99.8%, and sleeping USB drives are handled.**
+
+## Benchmarks
+Average speeds in MB/s for whole transfers, start to finish, measured December 29, 2026 (1.1.0 figures: December 27):
+
+| 256 MiB files | 1.1.0 | **1.2** | Change |
+|---|---:|---:|---:|
+| PC to USB hard drive | 10.54 | **11.39** | +8% |
+| USB hard drive to PC | 11.72 | **11.73** | same |
+| PC to SD card | 8.48 | **8.55** | same |
+| SD card to PC | 11.73 | **11.73** | same |
+
+| One 2,000 MiB file, 1.2 | MB/s |
+|---|---:|
+| PC to USB hard drive | **11.45** |
+| USB hard drive to PC | **11.85** |
+
+- The most 100 Mbps Ethernet can carry is about 11.87 MB/s.
+- 1.2 figures average three runs for the hard drive and two for the SD card; the 2,000 MiB file ran once. Every file was read back and matched, with no network or drive errors.
+- Tested on one original Wii (IOS58) with an Apple A1277 adapter, a FAT32 USB hard drive with extra power, a FAT32 SD card and a wired Linux PC. Your results will depend on your hardware.
+
+## What's new
+- **Faster uploads to USB drives.** The Wii's USB controller normally reports finished work once every 1 ms. During USB drive transfers the app asks for every 0.25 ms, so the drive and the network wait on each other less. The original setting is put back when you exit, and nothing is saved to the Wii.
+- **Big downloads from USB no longer pause.** 1.1.0 added a read-ahead that fails during USB downloads of roughly 150 MB and up. The files were still correct, but each failure cost time. On a test build of 1.2 with the same bug, a 692 MB file ran at 8.4 MB/s; it now runs at 11.7. We did not measure 1.1.0 itself, but its published speeds came from 256 MiB files that did not trigger the bug, so expect bigger ones to have been slower.
+- **Uploading after the USB drive has been idle.** This was the known issue in 1.1.0. The app gave a sleeping drive extra time for its first command only. Every command now gets up to 20 seconds. If one still fails, the app resets the drive connection, waits for the drive, and repeats that command once. In our 12-minute idle test the drive really did fall asleep and reject the first write. The app recovered in under 4 seconds and the file matched.
+- **Read errors reported by a USB drive are no longer ignored.** Earlier versions could accept a read that the drive had marked as failed.
+- **Error log.** If something goes wrong, details are saved to `error-log.txt` next to your `clients.txt`. Nothing is written otherwise.
+- **AX88772B/C adapters** (USB ID 0b95:772b) should now get an IP address, and the app says when it timed out waiting for one. This fix was written by [wei134102](https://github.com/wei134102) in [pull request #2](https://github.com/soapdishbandit/wii-turbo-ftp/pull/2). Thank you! It is in this release as [commit 868347c](https://github.com/soapdishbandit/wii-turbo-ftp/commit/868347c52f36eb897f6823ec52a6b2c3d20d2961). We could only confirm that the Apple A1277 still works.
+
+## Also good to know
+- Seen once in 1.1.0 and not explained: "Ethernet shutdown incomplete" on exit. Restarting the app cleared it. If you see it, please send us your `error-log.txt`.
+- Other adapters, including the official Wii LAN adapter, still need testing. Please report results.
+
+## Install or update
+Extract the ZIP to the root of your SD card. **Updating:** let it replace the existing files; your `clients.txt` is kept. **New install:** in `apps/skynet-turbo-ftp-v02`, copy `clients.example.txt` to `clients.txt` and put in your PC's IP address. You need a wired connection selected and tested in Wii Settings; no Wi-Fi setup is needed.
+
+Use it on a trusted home network only: FTP isn't encrypted, and access is limited by IP address, not by password. Keep backups.
+
+AI-assisted: Jeremy B. (soapdishbandit) directed the project and tested on real hardware. Claude (Anthropic) wrote the 1.2 changes; ChatGPT (OpenAI) did the 1.0.0 work and advised on this release. Based on libwiieth by Mitchell Vizensky, with lwIP and libogc2.
+
+---
+
 # Wii Turbo FTP v1.1.0
 
 **Copying files from your Wii to your PC now runs at nearly the full speed of the Wii's Ethernet adapter.**

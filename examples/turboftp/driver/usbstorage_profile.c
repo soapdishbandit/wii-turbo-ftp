@@ -95,6 +95,9 @@ distribution.
 
 #define USBSTORAGE_CYCLE_RETRIES	3
 #define USBSTORAGE_TIMEOUT			2
+/* Reads and writes. A sleeping hard drive can accept the first command into its own memory and
+ * only stall on a later one while it spins up, so every command gets this long, not just the first. */
+#define USBSTORAGE_IO_TIMEOUT		20
 
 #define INVALID_LUN					-2
 
@@ -136,8 +139,10 @@ static volatile bool ipc_watch;
 static volatile u64 ipc_callback_tick;
 static struct {u64 ios,wake,submit,gap,ios_max,wake_max,gap_max,worst_ios,worst_wake;unsigned samples,missing,gaps,slow_ios,slow_wake;} ipc_prof;
 static u64 ipc_previous_return;
+static volatile u32 usb_callbacks;
 static s32 __usb_blkmsg_cb(s32 retval, void *dummy)
 {
+	++usb_callbacks;
 	usbstorage_handle *dev = (usbstorage_handle *)dummy;
 	if(ipc_watch)ipc_callback_tick=gettime();
 	dev->retval = retval;
@@ -175,6 +180,7 @@ static s32 __USB_BlkMsgTimeout(usbstorage_handle *dev, u8 bEndpoint, u16 wLength
     bool observe=ipc_watch;
     u64 begin=0,submitted=0;
     if(observe){begin=gettime();ipc_callback_tick=0;if(ipc_previous_return){u64 gap=begin-ipc_previous_return;ipc_prof.gap+=gap;++ipc_prof.gaps;if(gap>ipc_prof.gap_max)ipc_prof.gap_max=gap;}}
+	const u32 callbacks = usb_callbacks;
 	dev->retval = USBSTORAGE_PROCESSING;
 	retval = USB_WriteBlkMsgAsync(dev->usb_fd, bEndpoint, wLength, rpData, __usb_blkmsg_cb, (void *)dev);
     if(observe)submitted=gettime();
@@ -202,6 +208,9 @@ static s32 __USB_BlkMsgTimeout(usbstorage_handle *dev, u8 bEndpoint, u16 wLength
     }
 	if (retval<0)
 		USB_ClearHalt(dev->usb_fd, bEndpoint);
+	/* The cancelled request still reports back. Let it, or it could be mistaken for the next one. */
+	if (retval==USBSTORAGE_ETIMEDOUT)
+		for (int i=0; i<200 && usb_callbacks==callbacks; i++) usleep(10000);
 
 	return retval;
 }
@@ -546,6 +555,11 @@ void turbo_bot_diag(char *b,int n){
     (uint64_t)ticks_to_microsecs(bot_prof.max[0]),(uint64_t)ticks_to_microsecs(bot_prof.max[1]),(uint64_t)ticks_to_microsecs(bot_prof.max[2]),(uint64_t)ticks_to_microsecs(bot_prof.max[3]),bot_prof.slow100,bot_prof.slow500,bot_prof.worst_len,(uint64_t)ticks_to_microsecs(bot_prof.worst_total),
     (uint64_t)ticks_to_microsecs(bot_prof.worst[0]),(uint64_t)ticks_to_microsecs(bot_prof.worst[1]),(uint64_t)ticks_to_microsecs(bot_prof.worst[2]),(uint64_t)ticks_to_microsecs(bot_prof.worst[3]));
 }
+#ifdef TURBO_FAULT
+/* Test build only: pretend the status of the next write commands never arrived. */
+static volatile unsigned usb_fault;
+void turbo_usb_fault(unsigned n){usb_fault=n;}
+#endif
 static s32 __cycle(usbstorage_handle *dev, u8 lun, u8 *buffer, u32 len, u8 *cb, u8 cbLen, u8 write, u8 *_status, u32 *_dataResidue)
 {
 	s32 retval = USBSTORAGE_OK;
@@ -645,6 +659,9 @@ static s32 __cycle(usbstorage_handle *dev, u8 lun, u8 *buffer, u32 len, u8 *cb, 
             if(profile)phase=gettime();
 			retval = __read_csw(dev, &status, &dataResidue, usbtimeout);
             if(profile)bot_phase(2,phase,cycle);
+#ifdef TURBO_FAULT
+            if(profile&&retval>=0&&usb_fault){--usb_fault;retval=USBSTORAGE_ETIMEDOUT;}
+#endif
         }
 
 		if (retval < 0) {
@@ -1075,7 +1092,7 @@ s32 USBStorage_StartStop(usbstorage_handle *dev, u8 lun, u8 lo_ej, u8 start, u8 
 	return retval;
 }
 
-s32 USBStorage_Read(usbstorage_handle *dev, u8 lun, u64 sector, u32 n_sectors, u8 *buffer)
+static s32 storage_read(usbstorage_handle *dev, u8 lun, u64 sector, u32 n_sectors, u8 *buffer)
 {
 	u8 status = 0;
 	s32 retval;
@@ -1083,12 +1100,10 @@ s32 USBStorage_Read(usbstorage_handle *dev, u8 lun, u64 sector, u32 n_sectors, u
 	if(lun >= dev->max_lun || dev->sector_size[lun] == 0)
 		return IPC_EINVAL;
 
+	usbtimeout = USBSTORAGE_IO_TIMEOUT;
 	// more than 60s since last use - make sure drive is awake
 	if(diff_sec(usb_last_used, SYS_GetSystemTime()) > 60)
-	{
-		usbtimeout = 10;
 		USBStorage_MountLUN(dev, lun);
-	}
 
 	if(dev->n_sectors[lun] >= 0x100000000)
 	{
@@ -1113,7 +1128,7 @@ s32 USBStorage_Read(usbstorage_handle *dev, u8 lun, u64 sector, u32 n_sectors, u
 		retval = __cycle(dev, lun, buffer, n_sectors * dev->sector_size[lun], cmd, sizeof(cmd), 0, &status, NULL);
 	}
 
-	if(retval > 0 && status != 0)
+	if(retval >= 0 && status != 0)
 		retval = USBSTORAGE_ESTATUS;
 
 	usb_last_used = SYS_GetSystemTime();
@@ -1122,7 +1137,7 @@ s32 USBStorage_Read(usbstorage_handle *dev, u8 lun, u64 sector, u32 n_sectors, u
 	return retval;
 }
 
-s32 USBStorage_Write(usbstorage_handle *dev, u8 lun, u64 sector, u32 n_sectors, const u8 *buffer)
+static s32 storage_write(usbstorage_handle *dev, u8 lun, u64 sector, u32 n_sectors, const u8 *buffer)
 {
 	u8 status = 0;
     u32 residue=0;
@@ -1131,12 +1146,10 @@ s32 USBStorage_Write(usbstorage_handle *dev, u8 lun, u64 sector, u32 n_sectors, 
 	if(lun >= dev->max_lun || dev->sector_size[lun] == 0)
 		return IPC_EINVAL;
 
+	usbtimeout = USBSTORAGE_IO_TIMEOUT;
 	// more than 60s since last use - make sure drive is awake
 	if(diff_sec(usb_last_used, SYS_GetSystemTime()) > 60)
-	{
-		usbtimeout = 10;
 		USBStorage_MountLUN(dev, lun);
-	}
 
 	if(dev->n_sectors[lun] >= 0x100000000)
 	{
@@ -1170,6 +1183,40 @@ s32 USBStorage_Write(usbstorage_handle *dev, u8 lun, u64 sector, u32 n_sectors, 
 	usbtimeout = USBSTORAGE_TIMEOUT;
 
 	return retval;
+}
+
+#include "usb_retry.h"
+extern void turbo_problem(const char *fmt,...);
+static usb_retry_stats retry_stats;
+void turbo_retry_diag(char *b,int n){snprintf(b,n,"failures=%u recovered=%u lost=%u error=%d",retry_stats.failures,retry_stats.recovered,retry_stats.lost,retry_stats.first_error);}
+struct storage_job {usbstorage_handle *dev;u64 sector;u32 count;u8 *buffer;u8 lun;bool write;};
+static int job_command(void *a){
+	struct storage_job *j=a;
+	return j->write?storage_write(j->dev,j->lun,j->sector,j->count,j->buffer):storage_read(j->dev,j->lun,j->sector,j->count,j->buffer);
+}
+static int job_ready(void *a){struct storage_job *j=a;usbtimeout=5;s32 r=__usbstorage_clearerrors(j->dev,j->lun);usbtimeout=USBSTORAGE_TIMEOUT;return r;}
+static int job_present(void *a){return __mounted;}
+static unsigned long long job_now(void *a){return ticks_to_millisecs(gettime());}
+static void job_sleep(void *a,unsigned ms){usleep(ms*1000);}
+static s32 storage_run(struct storage_job *j){
+	static const usb_retry_ops ops={job_command,job_ready,job_present,job_now,job_sleep};
+	if(j->lun>=j->dev->max_lun||j->dev->sector_size[j->lun]==0)return IPC_EINVAL;
+	unsigned before=retry_stats.failures;
+	s32 r=usb_retry(&ops,j,&retry_stats);
+	if(retry_stats.failures!=before)
+		turbo_problem("USB drive %s failed (%d) at sector %u, %u sectors; second try %s",j->write?"write":"read",
+			retry_stats.first_error,(unsigned)j->sector,(unsigned)j->count,r>=0?"worked":"failed");
+	return r;
+}
+s32 USBStorage_Read(usbstorage_handle *dev, u8 lun, u64 sector, u32 n_sectors, u8 *buffer)
+{
+	struct storage_job j={dev,sector,n_sectors,buffer,lun,false};
+	return storage_run(&j);
+}
+s32 USBStorage_Write(usbstorage_handle *dev, u8 lun, u64 sector, u32 n_sectors, const u8 *buffer)
+{
+	struct storage_job j={dev,sector,n_sectors,(u8 *)buffer,lun,true};
+	return storage_run(&j);
 }
 
 s32 USBStorage_Suspend(usbstorage_handle *dev)

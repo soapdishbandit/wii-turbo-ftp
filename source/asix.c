@@ -531,7 +531,10 @@ void turbo_rx_recover_diag(char *out,int size){
     snprintf(out,size,"gate=%d completed=%u cancelled=%u",(int)rx_recover_gate,(unsigned)rx_recover_done,(unsigned)rx_recover_cancelled);
 }
 
-void turbo_rx_depth(int depth){rx_target=depth>=1&&depth<=4?depth:2;}
+/* With a 0.25 ms USB tick, a single waiting receive stalls badly (about 2 MB/s), so a floor can be set. */
+static volatile int rx_depth_floor=1;
+void turbo_rx_depth_floor(int n){rx_depth_floor=n==2?2:1;}
+void turbo_rx_depth(int depth){if(depth<rx_depth_floor)depth=rx_depth_floor;rx_target=depth>=1&&depth<=4?depth:2;}
 /* Keep DMA allocations unchanged; vary only submitted receive length. */
 static volatile unsigned rx_bulk_bytes=RX_BUF;
 void turbo_rx_bulk_set(unsigned k){rx_bulk_bytes=(k==8||k==12)?k*1024u:RX_BUF;}
@@ -687,6 +690,8 @@ void asix_stats(char *out, int size) {
 // or follow, or IOS's relaunch can wedge. Waits for any control or bulk-out transfer, marks the driver closed (every
 // later call fails at once), closes the device so the receive thread's pending bulk-in returns, and gives that
 // thread up to timeout_ms to leave. Returns 1 if it did (0 = still blocked in IOS). Not reopenable.
+static char close_note[120];
+const char *asix_close_note(void){return close_note;}
 int asix_close(int timeout_ms) {
     if (!opened) return !rx_running && !tx_running;
     LWP_MutexLock(ctrl_lock);
@@ -719,6 +724,7 @@ int asix_close(int timeout_ms) {
     if(!rx_running&&rx_thread!=LWP_THREAD_NULL){LWP_JoinThread(rx_thread,NULL);rx_thread=LWP_THREAD_NULL;}
     if(!tx_running&&tx_thread!=LWP_THREAD_NULL){LWP_JoinThread(tx_thread,NULL);tx_thread=LWP_THREAD_NULL;}
     if(rx_running||tx_running||close_result<0){
+        snprintf(close_note,sizeof close_note,"cancel=%d tries=%d close=%d rx=%d tx=%d removed=%u last_rx=%d",(int)cancel,attempts,(int)close_result,(int)rx_running,(int)tx_running,removal_events,(int)last_rx_err);
         printf("  USB cancel=%d (%d tries) close=%d\n",(int)cancel,attempts,(int)close_result);
         printf("  RX pending=%d TX pending=%d\n",(int)rx_running,(int)tx_running);
         return 0;
