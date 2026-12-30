@@ -1,3 +1,47 @@
+# Wii Turbo FTP v1.4
+
+**SD card uploads are about 30% faster, and the app can start with no connection selected in Wii Settings.**
+
+## Benchmarks
+Average speeds in MB/s for whole transfers, start to finish, measured December 29, 2026. 1 MB = 1,000,000 bytes.
+
+| 268 MB files | 1.3 | **1.4** | Change |
+|---|---:|---:|---:|
+| PC to SD card | 8.48 | **11.18** | +32% |
+| SD card to PC | 11.73 | **11.73** | same |
+| PC to USB hard drive | 11.67 | **11.66** | same |
+| USB hard drive to PC | 11.72 | **11.72** | same |
+
+| One 2.1 GB file | **1.4** |
+|---|---:|
+| PC to SD card | **11.34** |
+| SD card to PC | **11.84** |
+
+- The most 100 Mbps Ethernet can carry is about 11.87 MB/s.
+- 1.4 speeds: three runs for SD, two for USB and one for the 2.1 GB file. 1.3 speeds: three runs each.
+- Every file was read back and matched. SD tests also covered file sizes from empty to 10 MB, a resumed upload and an upload cut off partway.
+- Tested on one original Wii (IOS58) with an Apple A1277 adapter, a FAT32 USB hard drive with extra power, a FAT32 SD card and a wired Linux PC. Your results will depend on your hardware and SD card.
+
+## What's new
+- **Faster SD card uploads.** The card wasn't the limit: with no network involved, ours writes at 17 to 20 MB/s. Our tests suggest the same small processor in the Wii serves both the SD card and the network adapter, so every piece of network data holds up the card. The app now collects that data in fewer, fuller pieces and writes to the card 3 MB at a time.
+- **No connection needed in Wii Settings.** The app used to stop if no internet connection was selected. Now it starts the Ethernet adapter anyway and asks your router for an address. Added and tested by wei134102 in [pull request #4](https://github.com/soapdishbandit/wii-turbo-ftp/pull/4).
+- **Turbo engine status.** It now shows ACTIVE when you only use an SD card.
+
+## Also good to know
+- **AX88772B/C adapters:** the new SD upload change has only been tested on the Apple A1277. If you have another adapter, please report how it works.
+- Starting with no connection selected was tested by wei134102 on his Wii with an AX88772B/C adapter, not on ours.
+- "Ethernet shutdown incomplete" can still appear on exit after the adapter has dropped off USB. Restart the Wii if you see it, and send us your `error-log.txt`.
+- A USB hard drive with its own power, or extra power, is still recommended.
+
+## Install or update
+Extract the ZIP to the root of your SD card. **Updating:** let it replace the existing files; your `clients.txt` is kept. **New install:** in `apps/skynet-turbo-ftp-v02`, copy `clients.example.txt` to `clients.txt` and put in your PC's IP address. No Wi-Fi setup is needed.
+
+Use it on a trusted home network only: FTP isn't encrypted, and access is limited by IP address, not by password. Keep backups.
+
+AI-assisted: Jeremy B. (soapdishbandit) directed the project and tested on real hardware. Claude (Anthropic) wrote the SD upload change; ChatGPT (OpenAI) did the 1.0.0 work. Based on libwiieth by Mitchell Vizensky, with lwIP and libogc2.
+
+---
+
 # Wii Turbo FTP v1.3
 
 **Uploads to USB drives now match downloads at close to the full speed of 100 Mbps Ethernet, small files take about half the time, and the app reconnects by itself.**

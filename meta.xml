@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <app version="1">
   <name>Wii Turbo FTP</name>
-  <coder>Project 80; based on libwiieth by Mitchell Vizensky</coder>
-  <version>1.3</version>
+  <coder>soapdishbandit</coder>
+  <version>1.4</version>
   <release_date>20261229000000</release_date>
   <short_description>High-speed wired FTP for Wii</short_description>
   <long_description>Fast wired file transfers between your PC and Wii.
@@ -22,6 +22,6 @@ Before you start:
 - Add your PC's IP address to clients.txt
 - Use on a trusted home network only
 
-Based on libwiieth, lwIP and libogc2.</long_description>
+Based on libwiieth by Mitchell Vizensky, with lwIP and libogc2.</long_description>
   <ahb_access/>
 </app>

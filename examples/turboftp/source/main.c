@@ -36,7 +36,7 @@
 #define FATMAX UINT64_C(4294967295)
 static volatile int stopping;
 #ifndef TURBO_VERSION
-#define TURBO_VERSION "1.3"
+#define TURBO_VERSION "1.4"
 #endif
 static int sd_ok, usb_ok;
 #include "problem_log.h"
@@ -257,7 +257,7 @@ static void dashboard(void){
     dash_sd_space();
     dash_space();
     if(ram_lab)dash_line(5,"  SD / USB file access disabled");else dash_line(5,"");
-    dash_line(6,"  Turbo engine: %s",ram_lab?UI_GREEN "RAM TEST ONLY" UI_WHITE:usb_ok&&burst_fits(6144u*1024u,3)?UI_GREEN "ACTIVE" UI_WHITE:UI_YELLOW "UNAVAILABLE" UI_WHITE);
+    dash_line(6,"  Turbo engine: %s",ram_lab?UI_GREEN "RAM TEST ONLY" UI_WHITE:burst_fits(6144u*1024u,3)?UI_GREEN "ACTIVE" UI_WHITE:UI_YELLOW "UNAVAILABLE" UI_WHITE);
     dash_line(7,"  Ethernet: %u Mbps / %s",ui_mbps,!strcmp(ui_duplex,"full")?"Full Duplex":!strcmp(ui_duplex,"half")?"Half Duplex":"Unknown");
     dash_peer();dash_line(9,"  ----------------------------------------------");
     dash_line(10,"  " UI_GREEN "READY FOR TRANSFERS" UI_WHITE);
@@ -1358,6 +1358,10 @@ static void client(int c,unsigned int peer) {
                 if(optimized){rxphase_active=hdd_rxphase;contention_active=contention;turbo_contention_set(contention);turbo_writebulk_set(hdd_write_bulk);turbo_rolling_set(hdd_rolling);turbo_rolling_pace_set(hdd_pace_us);unsigned adaptive=(hdd_queue==2&&hdd_rolling)?hdd_adapt:0;turbo_adapt_set(adaptive);turbo_rx_bulk_set(hdd_rx_bulk);turbo_netlab_tx(hdd_ack_delay,24);turbo_netlab_wnd(4);turbo_tx_depth(up_tx_depth);turbo_write_rate_set(up_rate);ok=receive_ring(d,f,&done,6144u*1024u,hdd_batch_kib*1024u,1,1,priority,true,adaptive);turbo_write_rate_set(0);turbo_tx_depth(1);rxphase_active=0;contention_active=0;turbo_contention_set(0);turbo_rx_bulk_set(16);turbo_adapt_set(0);turbo_rolling_pace_set(0);turbo_rolling_set(0);turbo_writebulk_set(32768);}
                 else if(qlab&&burst_mode==3)ok=receive_ring(d,f,&done,burst_window,usb_write_batch,write_rx_depth,burst_low,priority,false,0);
                 else if(qlab&&burst_mode)ok=receive_burst(d,f,&done,burst_window,usb_write_batch,burst_mode,write_rx_depth,burst_low);
+                /* The same small processor serves the SD card and the network adapter, and every receive holds up the card
+                   (about 0.35 ms). One waiting receive carries 12 KB instead of 6, and the card likes 3 MiB writes:
+                   11.5 MB/s instead of 8.5 (Dec 29, 2026). */
+                else if(!strncmp(v,"/sd/",4)&&burst_fits(6144u*1024u,3)){rxphase_active=0;contention_active=0;ok=receive_ring(d,f,&done,6144u*1024u,3072u*1024u,1,1,55,true,0);turbo_rx_depth(2);}
                 else ok=receive_file_pipeline(d,f,&done,!strncmp(v,"/usb1/",6)?usb_write_batch:BUFSIZE,lab&&writer_mode,memlab&&memory_mode,ioslab?priority:55);
                 turbo_queue_set(1);
                 if(qlab||optimized){turbo_netlab_tx(0,24);turbo_netlab_wnd(4);}
@@ -1499,7 +1503,7 @@ int main(void){
     sd_ok=fatMountSimple("sd",&__io_wiisd);
     if(sd_ok&&!ram_lab){printf("        Checking available SD space...\n");refresh_sd_space();}
     printf("  SD card:     %s\n  USB storage: %s\n",sd_ok?UI_GREEN "READY" UI_WHITE:UI_YELLOW "UNAVAILABLE" UI_WHITE,usb_ok?UI_GREEN "READY" UI_WHITE:UI_YELLOW "UNAVAILABLE" UI_WHITE);
-    printf("  Turbo engine: %s\n",usb_ok&&burst_fits(6144u*1024u,3)?UI_GREEN "ACTIVE" UI_WHITE:UI_YELLOW "UNAVAILABLE" UI_WHITE);
+    printf("  Turbo engine: %s\n",burst_fits(6144u*1024u,3)?UI_GREEN "ACTIVE" UI_WHITE:UI_YELLOW "UNAVAILABLE" UI_WHITE);
     if(!sd_ok&&!usb_ok){while(!quit_pressed())VIDEO_WaitVSync();return 0;}
     if(!load_clients()){printf("  " UI_RED "No valid clients.txt; FTP disabled." UI_WHITE "\n  Configure SD:/apps/skynet-turbo-ftp-v02/clients.txt\n");while(!quit_pressed())VIDEO_WaitVSync();if(usb_ok)fatUnmount("usb");if(sd_ok)fatUnmount("sd");return 0;}
     if(ram_lab){
