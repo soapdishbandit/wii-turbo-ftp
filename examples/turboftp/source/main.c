@@ -36,7 +36,7 @@
 #define FATMAX UINT64_C(4294967295)
 static volatile int stopping;
 #ifndef TURBO_VERSION
-#define TURBO_VERSION "1.2"
+#define TURBO_VERSION "1.3"
 #endif
 static int sd_ok, usb_ok;
 #include "problem_log.h"
@@ -132,6 +132,7 @@ static bool ncd_restore(void){
     if(ui_debug||ram_lab||!active_ok||!saved_ok)printf("  NCD restore ioctl=%d status=%d active=%s saved=%s\n",(int)rc,(int)st,active_ok?"MATCH":"UNVERIFIED",saved_ok?"MATCH":"UNVERIFIED");
     ncd_restore_needed=false;ncd_wipe();return active_ok&&saved_ok;
 }
+static ncd_address fixed_address;static int fixed_result;
 static bool ncd_handoff(void){
     if(!ncd_ready())return false;
     u8 *a=ncd_buf,*b=a+NCD_SLOT,*c=b+NCD_SLOT;
@@ -153,6 +154,7 @@ static bool ncd_handoff(void){
     }
     ncd_from=plan.from;ncd_to=plan.to;ncd_why=plan.why;
     if(r==NCD_REFUSED)goto done;
+    fixed_result=ncd_static_address(a,&fixed_address);
     if(r==NCD_NOOP){ncd_noop=true;ncd_verify=1;goto done;}
     ncd_why="The Wii did not accept the temporary network settings.";
     /* Mark restoration required even if ioctl fails: side effects uncertain. */
@@ -181,8 +183,19 @@ static void refresh_space(void){
     struct statvfs st;usb_space_valid=usb_ok&&statvfs("usb:/",&st)==0&&st.f_frsize>0;
     if(usb_space_valid)usb_free_bytes=(u64)st.f_bavail*st.f_frsize;
 }
-static const char *direction(bool writing){return writing?"PC -> Wii":"Wii -> PC";}
+/* Which Wii storage a transfer uses, from its FTP path. Text only, set once per transfer. */
+static const char *direction(bool writing,const char *path){
+    if(!strncmp(path,"/usb1",5))return writing?"PC -> Wii USB":"Wii USB -> PC";
+    if(!strncmp(path,"/sd",3))return writing?"PC -> Wii SD":"Wii SD -> PC";
+    return writing?"PC -> Wii":"Wii -> PC";
+}
 /* libogc console cursor coordinates are zero-based. Reserve rows 0-16. */
+/* Sizes on screen use the same units as the speed: 1 MB = 1,000,000 bytes. GB from 1 GB up. */
+static const char *amount(char b[24],u64 bytes){
+    if(bytes<1000000000u)snprintf(b,24,"%u MB",(unsigned)(bytes/1000000u));
+    else snprintf(b,24,"%u.%02u GB",(unsigned)(bytes/1000000000u),(unsigned)(bytes/10000000u%100));
+    return b;
+}
 static void dash_line(unsigned row,const char *fmt,...){
     char b[256];va_list ap;va_start(ap,fmt);vsnprintf(b,sizeof b,fmt,ap);va_end(ap);
     printf("\x1b[%u;0H\x1b[2K%s",row+2,b);
@@ -210,7 +223,7 @@ static void usb_timeline_poll(void){
 }
 static void dash_stats(void){
     u64 speed=session_us?session_bytes*100/session_us:0;
-    dash_line(14,"  Transfers: %u completed / %u failed | %llu MiB",session_files,session_failed,(unsigned long long)(session_bytes/1048576u));
+    dash_line(14,"  Transfers: %u completed / %u failed | %s",session_files,session_failed,amount((char[24]){0},session_bytes));
     dash_line(15,"  Session average: %llu.%02llu MB/s",(unsigned long long)(speed/100),(unsigned long long)(speed%100));
 }
 static void dash_peer(void){
@@ -224,7 +237,7 @@ static void refresh_sd_space(void){
 static void dash_volume(unsigned row,const char *label,bool mounted,bool valid,u64 bytes){
     if(ram_lab){dash_line(row,"  %-14s NOT MOUNTED (RAM ONLY)",label);return;}
     if(!mounted){dash_line(row,"  %-14s " UI_YELLOW "UNAVAILABLE" UI_WHITE,label);return;}
-    if(valid){u64 hundredths=(bytes*100+536870912u)/1073741824u;dash_line(row,"  %-14s " UI_GREEN "READY" UI_WHITE " | %llu.%02llu GiB free",label,(unsigned long long)(hundredths/100),(unsigned long long)(hundredths%100));}
+    if(valid)dash_line(row,"  %-14s " UI_GREEN "READY" UI_WHITE " | %s free",label,amount((char[24]){0},bytes));
     else dash_line(row,"  %-14s " UI_GREEN "READY" UI_WHITE " | Free space unknown",label);
 }
 static void dash_sd_space(void){dash_volume(3,"SD card:",sd_ok,sd_space_valid,sd_free_bytes);}
@@ -273,8 +286,8 @@ static void progress_begin(bool enabled,bool writing,const char *path,u64 base,u
     progress.enabled=enabled;progress.start=progress.last=gettime();progress.previous=progress.base=base;progress.total=total;if(!enabled)return;
     const char *name=strrchr(path,'/');name=name?name+1:path;
     char safe[45];size_t i=0;for(;i<sizeof safe-1&&name[i];i++)safe[i]=(name[i]>=32&&name[i]<127)?name[i]:'?';safe[i]=0;
-    if(dashboard_ready&&!ui_debug){dash_line(10,"  %s | %.42s",direction(writing),safe);dash_line(11,"  Starting transfer...");dash_line(12,"");dash_line(17,"");}
-    else printf("\n  %s | %s\n",direction(writing),safe);
+    if(dashboard_ready&&!ui_debug){dash_line(10,"  %s | %.38s",direction(writing,path),safe);dash_line(11,"  Starting transfer...");dash_line(12,"");dash_line(17,"");}
+    else printf("\n  %s | %s\n",direction(writing,path),safe);
 }
 static void progress_update(u64 bytes,bool final){
     if(!progress.enabled)return;
@@ -283,20 +296,20 @@ static void progress_update(u64 bytes,bool final){
     u64 delta=bytes>=progress.previous?bytes-progress.previous:0;
     u64 speed=us?delta*100/us:0; /* hundredths of decimal MB/s */
     if(final){us=ticks_to_microsecs(now-progress.start);speed=us&&bytes>=progress.base?(bytes-progress.base)*100/us:0;}
-    unsigned mib=(unsigned)(bytes/1048576u);
+    char size[24],whole[24];amount(size,bytes);amount(whole,progress.total);
     if(dashboard_ready&&!ui_debug){
         u64 elapsed=ticks_to_microsecs(now-progress.start)/1000000u;
         if(progress.total){unsigned pct=(unsigned)(bytes>=progress.total?100:bytes*100/progress.total);char bar[17];for(unsigned i=0;i<16;i++)bar[i]=i<pct*16/100?'#':'-';bar[16]=0;
-            dash_line(11,"  [%s] %3u%% %u/%u MiB %u.%02u MB/s",bar,pct,mib,(unsigned)(progress.total/1048576u),(unsigned)(speed/100),(unsigned)(speed%100));
+            dash_line(11,"  [%s] %3u%% %s/%s %u.%02u MB/s",bar,pct,size,whole,(unsigned)(speed/100),(unsigned)(speed%100));
             if(speed&&bytes<progress.total&&!final){u64 eta=(progress.total-bytes+speed*10000u-1)/(speed*10000u);dash_line(12,"  Elapsed: %02llu:%02llu | ETA: %02llu:%02llu",(unsigned long long)(elapsed/60),(unsigned long long)(elapsed%60),(unsigned long long)(eta/60),(unsigned long long)(eta%60));}
             else dash_line(12,"  Elapsed: %02llu:%02llu | ETA: %s",(unsigned long long)(elapsed/60),(unsigned long long)(elapsed%60),final?"--":"calculating");
-        }else{dash_line(11,"  %u MiB transferred | %u.%02u MB/s",mib,(unsigned)(speed/100),(unsigned)(speed%100));dash_line(12,"  Elapsed: %02llu:%02llu | ETA: size unknown",(unsigned long long)(elapsed/60),(unsigned long long)(elapsed%60));}
+        }else{dash_line(11,"  %s transferred | %u.%02u MB/s",size,(unsigned)(speed/100),(unsigned)(speed%100));dash_line(12,"  Elapsed: %02llu:%02llu | ETA: size unknown",(unsigned long long)(elapsed/60),(unsigned long long)(elapsed%60));}
         if(!ram_lab)dash_line(17,"");
     }else if(progress.total){
         unsigned pct=(unsigned)(bytes>=progress.total?100:bytes*100/progress.total);
         char bar[21];for(unsigned i=0;i<20;i++)bar[i]=i<pct/5?'#':'-';bar[20]=0;
-        printf("\r  [%s] %3u%% %4u/%4u MiB %2u.%02u MB/s  ",bar,pct,mib,(unsigned)(progress.total/1048576u),(unsigned)(speed/100),(unsigned)(speed%100));
-    }else printf("\r  %5u MiB transferred | %2u.%02u MB/s             ",mib,(unsigned)(speed/100),(unsigned)(speed%100));
+        printf("\r  [%s] %3u%% %s/%s %2u.%02u MB/s  ",bar,pct,size,whole,(unsigned)(speed/100),(unsigned)(speed%100));
+    }else printf("\r  %s transferred | %2u.%02u MB/s             ",size,(unsigned)(speed/100),(unsigned)(speed%100));
     if(final){progress.enabled=false;}else{progress.last=now;progress.previous=bytes;}
 }
 static void closefd(int *s) { if(*s>=0)wiieth_close(*s);*s=-1; }
@@ -443,13 +456,14 @@ static void cpu_reset(void){cpu_idle=0;cpu_since=gettime();}
 #define TICK_FAST 2u
 extern void turbo_rx_depth_floor(int);
 extern const char *asix_close_note(void);
-static volatile bool tick_fast,tick_touched,tick_ok;static bool tick_manual;
+static bool pause_manual;
+static volatile bool tick_fast,tick_touched,tick_ok;static bool tick_manual;static volatile unsigned tick_now=TICK_IOS;
 static int tick_set(unsigned itc){
-    if(itc==TICK_FAST){turbo_rx_depth_floor(2);turbo_rx_depth(2);}
+    if(itc<=TICK_FAST){turbo_rx_depth_floor(2);turbo_rx_depth(2);}
     tick_fast=false; /* first, so tick_check never sees half a change */
     int r=ehci_set_itc(itc);tick_touched=true;
-    tick_fast=r==0&&itc==TICK_FAST;
-    if(r==0&&itc!=TICK_FAST)turbo_rx_depth_floor(1);
+    tick_now=itc;tick_fast=r==0&&itc<=TICK_FAST;
+    if(r==0&&itc>TICK_FAST)turbo_rx_depth_floor(1);
     return r;
 }
 static void tick_begin(void){
@@ -467,7 +481,7 @@ static void tick_for(bool usb){
 static void tick_check(void){
     static unsigned wrong;
     ehci_view v=ehci_look();
-    if(!tick_fast||!v.ahb||EHCI_ITC(v.cmd)==TICK_FAST)wrong=0;
+    if(!tick_fast||!v.ahb||EHCI_ITC(v.cmd)==tick_now)wrong=0;
     else if(++wrong>=2){tick_ok=tick_fast=false;turbo_rx_depth_floor(1);turbo_problem("USB timing was changed by the system: cmd=%08x",(unsigned)v.cmd);}
 }
 static bool tick_end(void){return EHCI_ITC(ehci_look().cmd)==TICK_IOS||tick_set(TICK_IOS)==0;}
@@ -627,7 +641,7 @@ static unsigned rxphase_active;
 static struct {unsigned busy,idle,switches,target;} rxphase_prof;
 static void rxphase_apply(bool busy){
     if(!rxphase_active)return;
-    unsigned target=(rxphase_active==1||(rxphase_active==2&&busy)||(rxphase_active==3&&!busy))?2:1;
+    unsigned target=rxphase_active>=4?rxphase_active-1:(rxphase_active==1||(rxphase_active==2&&busy)||(rxphase_active==3&&!busy))?2:1;
     if(busy)++rxphase_prof.busy;else ++rxphase_prof.idle;
     if(target!=rxphase_prof.target){++rxphase_prof.switches;rxphase_prof.target=target;turbo_rx_depth(target);}
 }
@@ -729,17 +743,25 @@ static int listen_on(int port) {
     if(wiieth_bind(s,&a,sizeof a)<0||wiieth_listen(s,2)<0||wiieth_set_nonblock(s,1)<0){closefd(&s);return -1;}
     return s;
 }
+/* The data connection usually arrives within a few ms, so look often at first. The old fixed 50 ms sleep was
+ * nearly all of the time a small file took (measured Dec 29, 2026). */
+static bool small_fast=true;
 static int accept_wait(int ls,unsigned int peer,int ms) {
-    for(int t=0;!stopping && (ms<0||t<ms);t+=50) {
+    int nap=50;
+    for(int t=0;!stopping && (ms<0||t<ms);t+=nap) {
+        nap=!small_fast?50:ms<0?10:t<250?1:10;
         struct sockaddr_in a;unsigned int alen=sizeof a;memset(&a,0,sizeof a);
         int s=wiieth_accept(ls,&a,&alen);
         if(s>=0) {
             if(!allow_peer(a.sin_addr.s_addr)||(peer && a.sin_addr.s_addr!=peer)){closefd(&s);continue;}
             if(!peer)turbo_last_peer=a.sin_addr.s_addr;
-            wiieth_set_nonblock(s,0);wiieth_set_timeout(s,1500,5000);return s;
+            wiieth_set_nonblock(s,0);wiieth_set_timeout(s,1500,5000);
+            if(!peer)wiieth_set_keepalive(s,20,5,4); /* one client at a time: let go of a PC that vanished within 40 s */
+            if(small_fast)wiieth_set_nodelay(s,1); /* do not hold back a last partial packet */
+            return s;
         }
         if(s!=-EAGAIN&&s!=-EWOULDBLOCK) return -1;
-        usleep(50000);
+        usleep(nap*1000);
     }
     return -1;
 }
@@ -768,6 +790,9 @@ static int physical(const char *v,char *p) {
     return -1;
 }
 static int protected_path(const char *v){return !strcmp(v,"/")||!strcmp(v,"/sd")||!strcmp(v,"/usb1");}
+/* Where the time of the last transfer went. */
+static struct {u64 mark;unsigned accept,open,move,finish,space;} stage;
+static unsigned stage_lap(void){u64 t=gettime();unsigned us=(unsigned)ticks_to_microsecs(t-stage.mark);stage.mark=t;return us;}
 static int open_data(int c,int *pasv,unsigned int peer) {
     if(*pasv<0){reply(c,425,"Use PASV first");return -1;}
     if(reply(c,150,"Opening binary data connection")<0){closefd(pasv);return -1;}
@@ -823,6 +848,9 @@ extern void turbo_read_dma_end(void);
 extern void turbo_read_dma_diag(char *,int);
 extern void turbo_read_align_diag(char *,int);
 extern void turbo_pause_diag(char *,int);
+extern void turbo_nudge(int),turbo_nudge_diag(char *,int);
+extern void turbo_link_poll(int),turbo_link_poll_diag(char *,int);
+extern int turbo_phy_off(int),turbo_tx_pause(int);extern unsigned turbo_link_restarts(void);
 extern void turbo_rxpipe_set(unsigned);
 extern void turbo_rxpipe_diag(char *,int);
 extern int turbo_rx_priority(int);
@@ -896,7 +924,7 @@ static void client(int c,unsigned int peer) {
         if(!strcmp(line,"SITE")&&(!strcmp(arg,"HDDRXPHASE")||!strncmp(arg,"HDDRXPHASE ",11))){
             unsigned mode;char extra;
             if(arg[10]){
-                if(sscanf(arg+11,"%u %c",&mode,&extra)!=1||mode>3){reply(c,501,"HDDRXPHASE 0=fixed1 1=fixed2 2=busy2/idle1 3=busy1/idle2");continue;}
+                if(sscanf(arg+11,"%u %c",&mode,&extra)!=1||mode>5){reply(c,501,"HDDRXPHASE 0=fixed1 1=fixed2 2=busy2/idle1 3=busy1/idle2 4=fixed3 5=fixed4");continue;}
                 hdd_rxphase=mode;rxphase_auto=false;
             }
             reply(c,200,"mode=%u session optimized USB uploads only",hdd_rxphase);continue;
@@ -1068,7 +1096,16 @@ static void client(int c,unsigned int peer) {
             ehci_view v=ehci_look();
             reply(c,200,"ahb=%d sane=%d itc=%u fast=%d lab=%u usb_mounted=%d cmd=%08x sts=%08x",v.ahb,v.sane,EHCI_ITC(v.cmd),tick_fast,ram_lab,usb_ok,(unsigned)v.cmd,(unsigned)v.sts);continue;
         }
-        if(!strcmp(line,"SITE")&&(!strcmp(arg,"TICK 2")||!strcmp(arg,"TICK 8"))){
+        if(!strcmp(line,"SITE")&&(!strcmp(arg,"TXPAUSE 0")||!strcmp(arg,"TXPAUSE 1"))){pause_manual=true;int r=turbo_tx_pause(arg[8]=='1');reply(c,r<0?451:200,"result=%d",r);continue;}
+        if(!strcmp(line,"SITE")&&(!strcmp(arg,"SMALLFAST 0")||!strcmp(arg,"SMALLFAST 1"))){small_fast=arg[10]=='1';reply(c,200,"on=%d",small_fast);continue;}
+        if(!strcmp(line,"SITE")&&(!strcmp(arg,"LINKPOLL 0")||!strcmp(arg,"LINKPOLL 1"))){turbo_link_poll(arg[9]=='1');reply(c,200,"always=%c",arg[9]);continue;}
+        if(!strcmp(line,"SITE")&&!strcmp(arg,"LINKPOLL")){char d[128];turbo_link_poll_diag(d,sizeof d);reply(c,200,"%s",d);continue;}
+        if(!strcmp(line,"SITE")&&!strncmp(arg,"NUDGE ",6)&&arg[6]>='0'&&arg[6]<='2'&&!arg[7]){turbo_nudge(arg[6]-'0');reply(c,200,"mode=%c",arg[6]);continue;}
+        if(!strcmp(line,"SITE")&&!strcmp(arg,"NUDGE")){char d[96];turbo_nudge_diag(d,sizeof d);reply(c,200,"%s",d);continue;}
+        if(!strcmp(line,"SITE")&&!strcmp(arg,"STAGES")){reply(c,200,"accept=%u open=%u move=%u finish=%u space=%u",stage.accept,stage.open,stage.move,stage.finish,stage.space);continue;}
+        if(!strcmp(line,"SITE")&&(!strcmp(arg,"LINKTEST 1")||!strcmp(arg,"LINKTEST 2"))){reply(c,200,"restarts=%u; Ethernet goes off in 0.3 s",turbo_link_restarts());usleep(300000);turbo_phy_off(arg[9]-'0');continue;}
+        if(!strcmp(line,"SITE")&&!strcmp(arg,"LINKINFO")){reply(c,200,"restarts=%u address=%s",turbo_link_restarts(),fixed_result>0?"manual":"dhcp");continue;}
+        if(!strcmp(line,"SITE")&&(!strcmp(arg,"TICK 1")||!strcmp(arg,"TICK 2")||!strcmp(arg,"TICK 8"))){
             tick_manual=true;int r=tick_set(arg[5]-'0');reply(c,r?451:200,"result=%d itc=%u fast=%d",r,EHCI_ITC(ehci_look().cmd),tick_fast);continue;
         }
         if(!strcmp(line,"SITE")&&!strcmp(arg,"USBRETRY")){char d[120];turbo_retry_diag(d,sizeof d);reply(c,200,"%s slowest_us=%u",d,usb_slowest_us);continue;}
@@ -1284,15 +1321,17 @@ static void client(int c,unsigned int peer) {
             for(size_t i=22;qlab&&i<54;i++)if(!isxdigit((unsigned char)v[i]))qlab=false;
             bool optimized=writing&&!offset&&!exists&&!strncmp(v,"/usb1/",6)&&strncmp(v,"/usb1/skynet-",13)!=0&&burst_fits(6144u*1024u,3);
             tick_for(!strncmp(v,"/usb1/",6));
+            if(writing&&!pause_manual)turbo_tx_pause(!(optimized&&tick_fast));
             if(rxphase_auto)hdd_rxphase=tick_fast?1:2;
             if(up_auto)up_rate=tick_fast?0:18000;
-            turbo_rx_depth(optimized?(hdd_rxphase==1||hdd_rxphase==3?2:1):writing?(qlab||write_rx_depth==2?write_rx_depth:3):2);
-            int d=open_data(c,&pasv,peer);if(d<0)continue;
+            turbo_rx_depth(optimized?hdd_rxphase>=4?(int)hdd_rxphase-1:(hdd_rxphase==1||hdd_rxphase==3?2:1):writing?(qlab||write_rx_depth==2?write_rx_depth:3):2);
+            stage.mark=gettime();int d=open_data(c,&pasv,peer);if(d<0)continue;
+            stage.accept=stage_lap();
             if(writing){memset(&rxphase_prof,0,sizeof rxphase_prof);memset(&ring_contention,0,sizeof ring_contention);memset(&uptrace,0,sizeof uptrace);last_mem2=0;memset(&storage_prof,0,sizeof storage_prof);memset(&fs_prof,0,sizeof fs_prof);memset(&worker_prof,0,sizeof worker_prof);turbo_bot_reset();turbo_queue_reset();memset(&burst_prof,0,sizeof burst_prof);}
             cpu_reset();
             FILE *f=fopen(p,writing?(offset?"ab":"wb"):"rb");
             if(!f){closefd(&d);reply(c,550,"Open failed");continue;}
-            setvbuf(f,NULL,_IONBF,0);
+            setvbuf(f,NULL,_IONBF,0);stage.open=stage_lap();
             const size_t block=!strncmp(v,"/usb1/",6)?USB_BLOCK:BUFSIZE;
             size_t filled=0;
             int ok=1;uint64_t done=offset;
@@ -1341,20 +1380,23 @@ static void client(int c,unsigned int peer) {
                     if(n<block){if(ferror(f))ok=0;break;}
                 }
             }
+            stage.move=stage_lap();
             u64 finish_start=gettime();
             if(writing&&fflush(f)!=0)ok=0;
             if(fclose(f)!=0)ok=0;
             if(writing)storage_prof.finish_us=ticks_to_microsecs(gettime()-finish_start);
             closefd(&d);
+            stage.finish=stage_lap();
             progress_update(done,true);
             if(ok&&!stopping){++session_files;session_bytes+=done-offset;session_us+=ticks_to_microsecs(gettime()-progress.start);}else{++session_failed;turbo_problem("%s stopped after %llu bytes: %s%s",writing?"upload":"download",(unsigned long long)(done-offset),v,stopping?" (app closing)":"");}
             if(dashboard_ready&&!ui_debug){
-                if(!display){dash_line(10,"  %s | %llu bytes",direction(writing),(unsigned long long)done);dash_line(11,"  Progress display disabled");}
+                if(!display){dash_line(10,"  %s | %llu bytes",direction(writing,v),(unsigned long long)done);dash_line(11,"  Progress display disabled");}
                 dash_line(12,"  %s",ok&&!stopping?UI_GREEN "TRANSFER COMPLETE" UI_WHITE:UI_RED "TRANSFER INTERRUPTED" UI_WHITE);dash_stats();dash_line(17,"");
             }else if(display)printf("%s\n",ok&&!stopping?UI_GREEN "OK" UI_WHITE:UI_RED "FAILED" UI_WHITE);
-            else printf("  %s | %" PRIu64 " bytes | %s\n",direction(writing),done,ok&&!stopping?UI_GREEN "OK" UI_WHITE:UI_RED "FAILED" UI_WHITE);
+            else printf("  %s | %" PRIu64 " bytes | %s\n",direction(writing,v),done,ok&&!stopping?UI_GREEN "OK" UI_WHITE:UI_RED "FAILED" UI_WHITE);
             if(!stopping)reply(c,ok?226:426,ok?"Transfer complete":"Transfer interrupted; partial file retained");
-            if(!stopping&&writing)refresh_dashboard_space(v);
+            stage_lap();if(!stopping&&writing)refresh_dashboard_space(v);
+            stage.space=stage_lap();
             if(!ok)problem_save();
             continue;
         }
@@ -1474,23 +1516,29 @@ int main(void){
         while(!quit_pressed()){VIDEO_WaitVSync();}
         return 0;
     }
-    printf("  [4/4] Starting Ethernet and requesting IP...\n");
+    printf("  [4/4] Starting Ethernet and %s...\n",fixed_result>0?"using the address from Wii Settings":"requesting IP");
+    if(fixed_result>0)wiieth_set_address(fixed_address.ip,fixed_address.mask,fixed_address.gateway);
+    if(fixed_result<0){printf("  " UI_YELLOW "The manual IP address in Wii Settings is not usable; asking the router instead." UI_WHITE "\n");turbo_problem("manual IP address in Wii Settings not usable; used DHCP");}
     wiieth_set_log(log_line);wiieth_set_hostname("wii-turbo-ftp");
     asix_ownership_enable(1);
     lab_started=gettime();usb_timeline_poll();
     char msg[700];int started=wiieth_start(msg,sizeof msg)==0;
     if(started&&ram_lab==1){char diag[160];asix_ownership_diag(diag,sizeof diag);printf("  %s\n",diag);}
     int cancel=0;
-    if(started){for(int i=0;i<200&&!ip;i++){
+    /* Keep waiting: the link watcher restarts a flapping connection by itself. */
+    if(started)for(unsigned i=1;!ip;i++){
         if(quit_pressed()){cancel=1;break;}
-        ip=wiieth_ip();if(!ip)usleep(100000);
-    }}
+        ip=wiieth_ip();if(ip)break;
+        if(i%200==0){
+            char status[384];wiieth_status(status,sizeof status);
+            printf("  " UI_YELLOW "No %s after %u seconds. Still trying; HOME: exit." UI_WHITE "\n",fixed_result>0?"network connection":"IP address",i/10);
+            if(ui_debug)printf("  %s\n",status);
+            if(i==200)turbo_problem("no IP address after 20 s: %s",status);
+        }
+        usleep(100000);
+    }
     if(!started||!ip){
         if(!started)printf("  Ethernet adapter initialization failed: %s\n",msg);
-        else if(!cancel){
-            char status[384];wiieth_status(status,sizeof status);
-            printf("  DHCP/IP timeout (20s): %s\n",status);
-        }
         if(!cancel)while(!quit_pressed())VIDEO_WaitVSync();
     }
     else{

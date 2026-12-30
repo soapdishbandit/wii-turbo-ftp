@@ -65,6 +65,7 @@
 #define TCP_SNDLOWAT                    (16 * TCP_MSS)
 #define TCP_SND_QUEUELEN                (4 * TCP_SND_BUF / TCP_MSS)
 #define LWIP_WND_SCALE                  1
+#define LWIP_TCP_KEEPALIVE              1
 #define TCP_RCV_SCALE                   2
 
 #define TCPIP_THREAD_NAME               "tcpip"

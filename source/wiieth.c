@@ -16,6 +16,9 @@
 #include "wiieth_asix.h"
 #include "wiieth.h"
 #include "wiieth_internal.h"
+#include <ogc/lwp_watchdog.h>
+#include <ogc/semaphore.h>
+#include <unistd.h>
 
 static struct netif nif;
 static volatile int started, link_up, stopping;
@@ -23,6 +26,9 @@ static volatile unsigned mdio_errors, down_samples, down_events, up_events, rx_a
 static void (*sniff)(const unsigned char *frame, int len);
 static wiieth_log_fn log_fn;
 static const char *hostname = "wii";
+static unsigned int fixed_ip, fixed_mask, fixed_gateway;   // host byte order; 0 = DHCP
+void wiieth_set_address(unsigned int ip, unsigned int netmask, unsigned int gateway) { fixed_ip = ip; fixed_mask = netmask; fixed_gateway = gateway; }
+static int have_address(void) { return fixed_ip || dhcp_supplied_address(&nif); }
 
 void wiieth_set_log(wiieth_log_fn fn) { log_fn = fn; }
 void wiieth_set_hostname(const char *name) { if (name && *name) hostname = name; }
@@ -114,17 +120,95 @@ static err_t nif_init(struct netif *n) {
 
 // The PHY's link state, polled: on a change, the MAC gets the negotiated speed/duplex and lwIP hears about it
 // (DHCP restarts on link up).
+extern int asix_phy_restart(void);
+static volatile unsigned link_restarts;
+static int link_settled;
+unsigned turbo_link_restarts(void){return link_restarts;}
+/* Restart the adapter's link when it drops before it has ever held for 20 seconds (it sometimes flaps right after
+ * launch), or when it stays down, or its Ethernet chip stops answering, for 6 seconds. At most once every 8 seconds, so negotiation gets time to finish. */
+static void link_recover(unsigned down_polls,int dropped){
+    static u64 last;
+    if(!((dropped&&!link_settled)||down_polls>=12))return;
+    if(last&&ticks_to_millisecs(gettime()-last)<8000)return;
+    ++link_restarts;
+    wiieth_logf("turbo: link down, restarting the adapter's connection (try %u)",link_restarts);
+    asix_phy_restart();
+    last=gettime();
+}
+/* A link that delivers packets is up, so do not ask the chip about it: that check costs several control
+ * transfers and delayed the traffic it ran into (stalls of up to 0.2 s, once a second, Dec 29, 2026). */
+extern unsigned turbo_rx_frames(void);
+static volatile int poll_always;
+static volatile unsigned poll_count, poll_skipped, poll_max_us, poll_sum_us;
+void turbo_link_poll(int always) { poll_always = always; poll_count = poll_skipped = poll_max_us = poll_sum_us = 0; }
+void turbo_link_poll_diag(char *b, int n) { snprintf(b, n, "always=%d checks=%u skipped=%u max_us=%u sum_us=%u", poll_always, poll_count, poll_skipped, poll_max_us, poll_sum_us); }
+/* The AX88772 sometimes keeps a packet that arrives right after a send, and only hands it over when the next one
+ * comes in (seen Dec 29, 2026: about 5% of small files waited 100-250 ms for that). So if nothing is received for
+ * 3 ms after a send, nudge it. Mode 2 asks the connected PC for one small packet, a TCP keepalive on the FTP
+ * control connection; mode 1 rewrites the receive control register. */
+extern int turbo_rx_kick(void);
+extern unsigned turbo_rx_calls(void);
+extern void turbo_tx_notify(void (*)(void));
+static sem_t nudge_sem = LWP_SEM_NULL;
+static volatile int nudge_mode = 2, nudge_armed, nudge_own;
+static volatile unsigned nudge_count, nudge_worked;
+void turbo_nudge(int mode) { nudge_mode = mode; nudge_count = nudge_worked = 0; }
+void turbo_nudge_diag(char *b, int n) { snprintf(b, n, "mode=%d nudges=%u answered=%u", nudge_mode, nudge_count, nudge_worked); }
+static void nudge_sent(void) {   // send thread, after each USB send
+    if (nudge_own) { nudge_own = 0; return; }   // do not answer our own nudge with another one
+    if (!nudge_mode || nudge_armed) return;
+    nudge_armed = 1;
+    LWP_SemPost(nudge_sem);
+}
+static void nudge_loop(void *unused) {
+    while (!stopping) {
+        LWP_SemWait(nudge_sem);
+        if (stopping) break;
+        unsigned seen = turbo_rx_calls();
+        nudge_armed = 0;                          // a later send re-arms, so the newest one gets its full wait
+        usleep(3000);
+        for (int i = 0; i < 2 && !stopping && nudge_mode && !nudge_armed && seen == turbo_rx_calls(); i++) {
+            if (nudge_mode == 1) turbo_rx_kick();
+            else {
+                LOCK_TCPIP_CORE();
+                struct tcp_pcb *p = tcp_active_pcbs;
+                while (p && !(p->local_port == 21 && p->state == ESTABLISHED)) p = p->next;
+                if (p) { nudge_own = 1; tcp_keepalive(p); }
+                UNLOCK_TCPIP_CORE();
+                if (!p) break;
+            }
+            ++nudge_count;
+            usleep(i ? 10000 : 5000);
+            if (seen != turbo_rx_calls()) ++nudge_worked;
+        }
+    }
+}
 static void link_watch(void *unused) {
+    unsigned seen_frames = 0;
     unsigned consecutive_down = 0, consecutive_error = 0, polls = 0;
+    u64 up_since = 0;
     while (!stopping) {
         int mbps = 0, full = 0;
+        unsigned frames = turbo_rx_frames();
+        int receiving = frames != seen_frames;
+        seen_frames = frames;
+        if (link_up && receiving && !poll_always && !consecutive_down && !consecutive_error) {
+            ++poll_skipped;
+            if (ticks_to_millisecs(gettime() - up_since) >= 20000) link_settled = 1;
+            sys_msleep(1000);
+            continue;
+        }
         // Stable links need only BMSR status; retain periodic full PHY samples.
         int full_sample = !link_up || consecutive_down || consecutive_error || polls % 8 == 0;
+        u64 asked = gettime();
         int sample = asix_link_sample(full_sample ? &mbps : NULL, full_sample ? &full : NULL);
+        unsigned us = (unsigned)ticks_to_microsecs(gettime() - asked);
+        ++poll_count; poll_sum_us += us; if (us > poll_max_us) poll_max_us = us;
         if (sample < 0) {
             ++mdio_errors;
             ++consecutive_error;
             consecutive_down = 0;
+            link_recover(consecutive_error, 0);   // the chip may have stopped answering altogether
             if (consecutive_error == 1 || consecutive_error % 10 == 0){
                 wiieth_logf("turbo: MDIO unavailable (%u consecutive, %u total); retaining link state", consecutive_error, mdio_errors);
                 if(asix_ownership_enabled()){char diag[160];asix_ownership_diag(diag,sizeof diag);wiieth_logf("%s",diag);}
@@ -143,10 +227,14 @@ static void link_watch(void *unused) {
                     LOCK_TCPIP_CORE();
                     netif_set_link_down(&nif);
                     UNLOCK_TCPIP_CORE();
+                    link_recover(consecutive_down, 1);
                 }
+                else if (!link_up) link_recover(consecutive_down, 0);
             } else {
                 consecutive_down = 0;
+                if (link_up && ticks_to_millisecs(gettime() - up_since) >= 20000) link_settled = 1;
                 if (!link_up && asix_apply_link()) {
+                    up_since = gettime();
                     ++up_events;
                     link_up = 1;
                     wiieth_logf("turbo: link up, %d Mbit/s %s duplex", mbps, full ? "full" : "half");
@@ -182,21 +270,26 @@ int wiieth_start(char *msg, int size) {
     sys_arch_sem_wait(&ready, 0);
     sys_sem_free(&ready);
     LOCK_TCPIP_CORE();
-    netif_add(&nif, IP4_ADDR_ANY4, IP4_ADDR_ANY4, IP4_ADDR_ANY4, NULL, nif_init, tcpip_input);
+    ip4_addr_t fixed[3] = { { lwip_htonl(fixed_ip) }, { lwip_htonl(fixed_mask) }, { lwip_htonl(fixed_gateway) } };   // all zero for DHCP
+    netif_add(&nif, &fixed[0], &fixed[1], &fixed[2], NULL, nif_init, tcpip_input);
     netif_set_default(&nif);
     netif_set_up(&nif);
-    dhcp_start(&nif);
+    if (!fixed_ip) dhcp_start(&nif);
     UNLOCK_TCPIP_CORE();
     asix_set_rx_flush(rx_flush);
     asix_start_rx(rx);
     sys_thread_new("wiieth-link", link_watch, NULL, 8 * 1024, 55);
+    if (LWP_SemInit(&nudge_sem, 0, 100) == 0) {
+        sys_thread_new("wiieth-nudge", nudge_loop, NULL, 8 * 1024, 58);
+        turbo_tx_notify(nudge_sent);
+    }
     started = 1;
     snprintf(msg, size, "%s", dmsg);
     return 0;
 }
 
 unsigned int wiieth_ip(void) {
-    if (!started || !link_up || !dhcp_supplied_address(&nif)) return 0;
+    if (!started || !link_up || !have_address()) return 0;
     return ip4_addr_get_u32(netif_ip4_addr(&nif));
 }
 
@@ -222,7 +315,7 @@ void wiieth_status(char *out, int size) {
     char a[16], g[16];
     ip4addr_ntoa_r(netif_ip4_addr(&nif), a, sizeof a);
     ip4addr_ntoa_r(netif_ip4_gw(&nif), g, sizeof g);
-    snprintf(out, size, "ip=%s gw=%s dhcp=%s %s | mdio=%u down=%u/%u up=%u drop=%u/%u", a, g, dhcp_supplied_address(&nif) ? "bound" : "waiting", st, mdio_errors, down_samples, down_events, up_events, rx_alloc_fail, rx_enqueue_fail);
+    snprintf(out, size, "ip=%s gw=%s dhcp=%s %s | mdio=%u down=%u/%u up=%u drop=%u/%u", a, g, fixed_ip ? "off" : dhcp_supplied_address(&nif) ? "bound" : "waiting", st, mdio_errors, down_samples, down_events, up_events, rx_alloc_fail, rx_enqueue_fail);
 }
 
 static int res(int r) { return r < 0 ? (errno ? -errno : -EIO) : r; }
@@ -254,6 +347,14 @@ int wiieth_set_nonblock(int s, int on) {
     int f = lwip_fcntl(s, F_GETFL, 0);
     if (f < 0) return res(f);
     return res(lwip_fcntl(s, F_SETFL, on ? (f | O_NONBLOCK) : (f & ~O_NONBLOCK)));
+}
+int wiieth_set_nodelay(int s, int on) { return res(lwip_setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on)); }
+int wiieth_set_keepalive(int s, int idle_s, int every_s, int tries) {
+    int on = 1;
+    int r = res(lwip_setsockopt(s, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof on));
+    if (r >= 0) r = res(lwip_setsockopt(s, IPPROTO_TCP, TCP_KEEPIDLE, &idle_s, sizeof idle_s));
+    if (r >= 0) r = res(lwip_setsockopt(s, IPPROTO_TCP, TCP_KEEPINTVL, &every_s, sizeof every_s));
+    return r < 0 ? r : res(lwip_setsockopt(s, IPPROTO_TCP, TCP_KEEPCNT, &tries, sizeof tries));
 }
 int wiieth_set_timeout(int s, int recv_ms, int send_ms) {
     struct timeval rt = { recv_ms / 1000, (recv_ms % 1000) * 1000 }, st = { send_ms / 1000, (send_ms % 1000) * 1000 };

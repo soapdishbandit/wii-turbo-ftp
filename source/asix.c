@@ -80,6 +80,9 @@ static u16 maxpkt_out = 64;
 static u8 mac[6];
 static u8 *cbuf, *txbuf, *rxbuf, *rxbuf2;             // 32-byte aligned for IOS
 static mutex_t tx_lock = LWP_MUTEX_NULL;
+/* Receive requests have their own lock. They used to share ctrl_lock, so a packet that arrived during the link
+ * check waited for all of its control transfers. asix_close takes every lock before it marks the driver closed. */
+static mutex_t rx_lock = LWP_MUTEX_NULL;
 static mutex_t ctrl_lock = LWP_MUTEX_NULL;     // control transfers (cbuf, the MII mode): link watcher vs. asix_stats
 static volatile u32 rx_calls, rx_usb_bytes, rx_max, rx_zero;
 static volatile u32 rx_frames, rx_bytes, rx_bad, tx_frames, tx_err, rx_err;
@@ -210,6 +213,7 @@ int asix_open(char *msg, int size) {
         if (!cbuf || !txbuf || !rxbuf || !rxbuf2 || !rxbuf3 || !rxbuf4) { snprintf(msg, size, "no IPC heap for USB buffers (%d)", (int)heap); return -1; }
         LWP_MutexInit(&tx_lock, false);
         LWP_MutexInit(&ctrl_lock, true);
+        LWP_MutexInit(&rx_lock, false);
         LWP_MutexInit(&queue_lock, false);
         LWP_CondInit(&queue_ready);
         LWP_CondInit(&queue_space);
@@ -336,6 +340,7 @@ int asix_link(int *mbps, int *full) {
     return asix_link_sample(mbps, full) == 1;
 }
 
+static int tx_pause_off;   // see turbo_tx_pause
 int asix_apply_link(void) {
     int mbps = 100, full = 1;
     if (!asix_link(&mbps, &full)) return 0;
@@ -343,11 +348,49 @@ int asix_apply_link(void) {
     int pause=full && adv>=0 && partner>=0 && adv!=0xffff && partner!=0xffff &&
         (adv & partner & ADVERTISE_PAUSE_CAP);
     u16 mode = AX_MEDIUM_AC | AX_MEDIUM_RE | (full ? AX_MEDIUM_FD : 0) |
-               (pause ? AX_MEDIUM_RFC | AX_MEDIUM_TFC : 0) |
+               (pause ? AX_MEDIUM_RFC | (tx_pause_off ? 0 : AX_MEDIUM_TFC) : 0) |
                (mbps == 100 ? AX_MEDIUM_PS : 0);
     ax_write(AX_CMD_WRITE_MEDIUM, mode, 0, 0, NULL);
     return 1;
 }
+
+/* The link will not stay up: power-cycle the adapter's Ethernet side and negotiate again, as asix_open does.
+ * USB transfers and the MAC setup are left alone. Called from the link watcher only. */
+int asix_phy_restart(void){
+    if(!opened)return -1;
+    ax_write(AX_CMD_SW_RESET,AX_SWRESET_IPPD,0,0,NULL);msleep(10);
+    ax_write(AX_CMD_SW_RESET,AX_SWRESET_CLEAR,0,0,NULL);msleep(60);
+    ax_write(AX_CMD_SW_RESET,AX_SWRESET_IPRL|AX_SWRESET_PRL,0,0,NULL);msleep(150);
+    mdio_write(MII_BMCR,BMCR_RESET);
+    for(int t=0;t<50&&opened&&(asix_mdio_read(MII_BMCR)&BMCR_RESET);t++)msleep(10);
+    mdio_write(MII_ADVERTISE,ADVERTISE_ALL_CSMA|ADVERTISE_PAUSE_CAP);
+    mdio_write(MII_BMCR,BMCR_ANENABLE|BMCR_ANRESTART);
+    return opened?0:-1;
+}
+/* Test aid for the recovery above: 1 = drop the link, as in the real glitch; 2 = power the Ethernet chip off. */
+int turbo_phy_off(int how){
+    if(how==2)return ax_write(AX_CMD_SW_RESET,AX_SWRESET_IPPD,0,0,NULL);
+    mdio_write(MII_BMCR,0x0800);return 0;   /* BMCR power-down: link drops, registers still answer */
+}
+/* May the adapter ask the switch to pause when its 20 KB buffer fills? Measured Dec 29, 2026, MB/s:
+ * uploads to a USB drive 11.39 with, 11.70 without; uploads to SD 8.5 with, 6.6 without. So it is set per
+ * transfer. Only written when it changes; asix_apply_link keeps the choice when the link comes back. */
+int turbo_tx_pause(int on){
+    if(tx_pause_off==!on)return 0;
+    tx_pause_off=!on;
+    u8 m[2]={0,0};if(ax_read(AX_CMD_READ_MEDIUM,0,0,2,m)<0)return -1;
+    unsigned v=m[0]|m[1]<<8;
+    if(!(v&AX_MEDIUM_RFC))return 0;   /* the switch does not do flow control */
+    v=on?v|AX_MEDIUM_TFC:v&~AX_MEDIUM_TFC;
+    return ax_write(AX_CMD_WRITE_MEDIUM,v,0,0,NULL);
+}
+
+/* Rewrite the receive control register with its current value. Also frees a stuck packet (see nudge_loop). */
+int turbo_rx_kick(void){return dev_pid==0x772b?-1:ax_write(AX_CMD_WRITE_RX_CTL,AX_RX_CTL_SO|AX_RX_CTL_AB|3<<8,0,0,NULL);}
+/* For the nudge thread in wiieth.c: how many receives have completed, and how many frames were sent. */
+unsigned turbo_rx_calls(void){return rx_calls;}
+static void (*tx_notify)(void);
+void turbo_tx_notify(void (*fn)(void)){tx_notify=fn;}
 
 static int asix_send_sync(const void *frame, int len) {
     if (!opened || len <= 0 || len > 1514) return -1;
@@ -493,6 +536,7 @@ static void *tx_worker(void *unused) {
             if(r<0)++tx_err;
             else{next=(next+1)%TX_DEPTH_MAX;++inflight;if(inflight>txpipe_peak)txpipe_peak=inflight;}
         }
+        if(tx_notify)tx_notify();
         ++batchcalls;batchframes+=count;if(count>batchpeak)batchpeak=count;
         ++netlab_calls;netlab_frames+=count;netlab_bytes+=total;
         LWP_MutexUnlock(tx_lock);
@@ -516,12 +560,12 @@ static volatile int rx_recover_gate;
 static volatile unsigned rx_recover_done,rx_recover_cancelled;
 #define RX_RECOVER_PAUSED (-99999)
 int turbo_rx_recover(void){
-    LWP_MutexLock(ctrl_lock);
-    if(!opened||!rx_running||rx_recover_gate){LWP_MutexUnlock(ctrl_lock);return -1;}
+    LWP_MutexLock(ctrl_lock);LWP_MutexLock(rx_lock);
+    if(!opened||!rx_running||rx_recover_gate){LWP_MutexUnlock(rx_lock);LWP_MutexUnlock(ctrl_lock);return -1;}
     rx_recover_gate=1;
     s32 result=USB_ClearHalt(fd,ep_in);
     rx_recover_gate=result<0?0:2;
-    LWP_MutexUnlock(ctrl_lock);
+    LWP_MutexUnlock(rx_lock);LWP_MutexUnlock(ctrl_lock);
     if(result<0)return result;
     for(unsigned t=0;t<2000&&rx_recover_gate;t+=10)msleep(10);
     if(rx_recover_gate){rx_recover_gate=0;return -2;}
@@ -560,11 +604,11 @@ static s32 rx_complete(s32 result, void *arg) {
 }
 static s32 rx_submit(struct rx_slot *slot) {
     DCInvalidateRange(slot->buf,RX_BUF);
-    LWP_MutexLock(ctrl_lock);
-    if(rx_recover_gate){LWP_MutexUnlock(ctrl_lock);return RX_RECOVER_PAUSED;}
+    LWP_MutexLock(rx_lock);
+    if(rx_recover_gate){LWP_MutexUnlock(rx_lock);return RX_RECOVER_PAUSED;}
     slot->submitted=gettime();
     s32 r=opened?USB_ReadBlkMsgAsync(fd,ep_in,rx_bulk_bytes,slot->buf,rx_complete,slot):-1;
-    LWP_MutexUnlock(ctrl_lock);
+    LWP_MutexUnlock(rx_lock);
     slot->pending=r>=0;return r;
 }
 static void *rx_loop(void *unused) {
@@ -695,15 +739,17 @@ const char *asix_close_note(void){return close_note;}
 int asix_close(int timeout_ms) {
     if (!opened) return !rx_running && !tx_running;
     LWP_MutexLock(ctrl_lock);
+    LWP_MutexLock(rx_lock);
     LWP_MutexLock(tx_lock);
     opened = 0;
     LWP_MutexUnlock(tx_lock);
+    LWP_MutexUnlock(rx_lock);
     LWP_MutexUnlock(ctrl_lock);
     LWP_MutexLock(queue_lock);
     LWP_CondBroadcast(queue_ready);
     LWP_CondBroadcast(queue_space);
     LWP_MutexUnlock(queue_lock);
-    /* No new RX submissions can pass the opened check under ctrl_lock.
+    /* No new RX submissions can pass the opened check under rx_lock.
        On IOS USB v5, ClearHalt actually cancels the endpoint's pending
        requests. Drain callbacks before closing the device handle. */
     int waited=0, attempts=0;
@@ -732,6 +778,7 @@ int asix_close(int timeout_ms) {
     return 1;
 }
 
+unsigned turbo_rx_frames(void){return rx_frames;}
 void turbo_rx_diag(char *out,int size){snprintf(out,size,"calls=%u bytes=%u max=%u zero=%u frames=%u bad=%u errors=%u last=%d pid=%04x",(unsigned)rx_calls,(unsigned)rx_usb_bytes,(unsigned)rx_max,(unsigned)rx_zero,(unsigned)rx_frames,(unsigned)rx_bad,(unsigned)rx_err,(int)last_rx_err,dev_pid);}
 
 void turbo_usb_profile(char *out,int size){snprintf(out,size,"samples=%u usb_us_sum=%u usb_us_max=%u ready_us_sum=%u ready_us_max=%u",(unsigned)prof_samples,(unsigned)prof_usb_us,(unsigned)prof_usb_max,(unsigned)prof_ready_us,(unsigned)prof_ready_max);}

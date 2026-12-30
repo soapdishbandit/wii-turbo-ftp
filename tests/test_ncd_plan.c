@@ -15,8 +15,30 @@ enum{WIRED=0xa7,WIFI=0x26,WIFI_SEL=0xa6,WIFI_UNTESTED=0x06};
 static config a,n;static ncd_plan p;
 static void set(int conn,int x,int y,int z){memset(&a,0x11,sizeof a);a.conn=conn;a.c[0].flags=x;a.c[1].flags=y;a.c[2].flags=z;memset(&n,0,sizeof n);}
 static int go(enum ncd_mode m){return ncd_make_plan((uint8_t*)&a,(uint8_t*)&n,m,1234,&p);}
+static int addr(int flags,const char *ip,const char *mask,const char *gw,ncd_address *r){
+    unsigned v[4];const char *s[3]={ip,mask,gw};uint8_t *d[3];
+    set(2,WIFI,flags,0);d[0]=a.c[1].ip;d[1]=a.c[1].mask;d[2]=a.c[1].gw;
+    for(int i=0;i<3;i++){assert(sscanf(s[i],"%u.%u.%u.%u",v,v+1,v+2,v+3)==4);for(int k=0;k<4;k++)d[i][k]=v[k];}
+    return ncd_static_address((uint8_t*)&a,r);
+}
+static void test_static(void){
+    ncd_address r;enum{MANUAL=0xa1,MANUAL_DNS_AUTO=0xa3};
+    assert(addr(WIRED,"192.168.1.50","255.255.255.0","192.168.1.1",&r)==0&&!r.ip);           /* DHCP */
+    assert(addr(MANUAL,"192.168.1.50","255.255.255.0","192.168.1.1",&r)==1);
+    assert(r.ip==0xc0a80132&&r.mask==0xffffff00&&r.gateway==0xc0a80101);
+    assert(addr(MANUAL_DNS_AUTO,"10.0.5.9","255.255.0.0","0.0.0.0",&r)==1&&!r.gateway);
+    assert(addr(MANUAL,"192.168.1.50","255.255.255.0","10.0.0.1",&r)==1&&!r.gateway);         /* gateway elsewhere */
+    assert(addr(MANUAL,"0.0.0.0","255.255.255.0","0.0.0.0",&r)==-1);
+    assert(addr(MANUAL,"127.0.0.1","255.0.0.0","0.0.0.0",&r)==-1&&addr(MANUAL,"239.1.1.1","255.255.255.0","0.0.0.0",&r)==-1);
+    assert(addr(MANUAL,"192.168.1.50","0.0.0.0","0.0.0.0",&r)==-1&&addr(MANUAL,"192.168.1.50","255.0.255.0","0.0.0.0",&r)==-1);
+    assert(addr(MANUAL,"192.168.1.0","255.255.255.0","0.0.0.0",&r)==-1&&addr(MANUAL,"192.168.1.255","255.255.255.0","0.0.0.0",&r)==-1);
+    assert(addr(MANUAL,"192.168.1.50","255.255.255.255","0.0.0.0",&r)==-1);
+    assert(addr(MANUAL&127,"192.168.1.50","255.255.255.0","192.168.1.1",&r)==0);              /* not selected */
+    assert(addr(MANUAL&254,"192.168.1.50","255.255.255.0","192.168.1.1",&r)==0);              /* Wi-Fi */
+}
 int main(void){
     config want;
+    test_static();
     /* Same bytes the 1.0.0 release produced for one wired and one Wi-Fi profile. */
     set(2,WIRED,WIFI,0);want=a;want.conn=1;want.c[0].flags=0x27;want.c[1].flags=0xa6;
     assert(go(NCD_SAVED_WIFI)==NCD_SWITCH&&p.from==1&&p.to==2&&!memcmp(&n,&want,sizeof n));

@@ -2,17 +2,19 @@
 <app version="1">
   <name>Wii Turbo FTP</name>
   <coder>Project 80; based on libwiieth by Mitchell Vizensky</coder>
-  <version>1.2</version>
+  <version>1.3</version>
   <release_date>20261229000000</release_date>
   <short_description>High-speed wired FTP for Wii</short_description>
   <long_description>Fast wired file transfers between your PC and Wii.
 
 Features:
-- Wii to PC: up to 11.7 MB/s
-- PC to Wii: up to 11.4 MB/s
+- Wii to PC: up to 11.8 MB/s
+- PC to Wii: up to 11.8 MB/s
 - Works with SD cards and USB drives
 - Live speed and progress on screen
 - Wakes sleeping USB drives safely
+- Reconnects by itself if the link drops
+- Uses the IP address set in Wii Settings, or DHCP
 - No Wi-Fi setup needed
 
 Before you start:

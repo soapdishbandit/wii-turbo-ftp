@@ -68,4 +68,26 @@ static inline enum ncd_result ncd_make_plan(const uint8_t *now,uint8_t *next,enu
     p->to=target+1;
     return NCD_SWITCH;
 }
+
+/* A fixed address set for the selected wired connection in Wii Settings (manual IP, DHCP off).
+ * Addresses are plain numbers, first octet highest. 1 = use it, 0 = DHCP, -1 = set but unusable. */
+#define NCD_IP_DHCP 4u
+typedef struct {uint32_t ip,mask,gateway;} ncd_address;
+static inline uint32_t ncd_be32(const uint8_t *b){return (uint32_t)b[0]<<24|(uint32_t)b[1]<<16|(uint32_t)b[2]<<8|b[3];}
+static inline int ncd_static_address(const uint8_t *cfg,ncd_address *a){
+    memset(a,0,sizeof *a);
+    if(cfg[NCD_IF]!=2)return 0;
+    for(unsigned i=0;i<3;i++){
+        const uint8_t *p=cfg+8+NCD_PROFILE*i;
+        if((p[0]&(NCD_SELECTED|NCD_WIRED))!=(NCD_SELECTED|NCD_WIRED))continue;
+        if(p[0]&NCD_IP_DHCP)return 0;
+        uint32_t ip=ncd_be32(p+4),mask=ncd_be32(p+8),gw=ncd_be32(p+12),host=~mask;
+        if(ip>>24==0||ip>>24==127||ip>>24>=224)return -1;
+        if(!mask||(host&(host+1))||host<3)return -1;             /* must be ones, then zeros, with room for hosts */
+        if(!(ip&host)||(ip&host)==host)return -1;                 /* network or broadcast address */
+        if((gw&mask)!=(ip&mask)||gw==ip)gw=0;                     /* only needed beyond the local network */
+        a->ip=ip;a->mask=mask;a->gateway=gw;return 1;
+    }
+    return 0;
+}
 #endif

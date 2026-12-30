@@ -50,6 +50,10 @@ int wiieth_recvfrom(int s, void *buf, int len, int flags, void *from, unsigned i
 int wiieth_close(int s);
 int wiieth_get_nonblock(int s);              // 1 = non-blocking, 0 = blocking
 int wiieth_set_nonblock(int s, int on);
+int wiieth_set_nodelay(int s, int on);
+int wiieth_set_keepalive(int s, int idle_s, int every_s, int tries);   // notice a peer that vanished
+// Call before wiieth_start to use a fixed address instead of DHCP. Host byte order; ip 0 = DHCP.
+void wiieth_set_address(unsigned int ip, unsigned int netmask, unsigned int gateway);
 int wiieth_set_timeout(int s, int recv_ms, int send_ms);   // SO_RCVTIMEO / SO_SNDTIMEO; 0 = wait forever
 
 #ifdef __cplusplus

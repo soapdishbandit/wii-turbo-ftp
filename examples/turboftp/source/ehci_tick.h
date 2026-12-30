@@ -34,17 +34,21 @@ static inline ehci_view ehci_look(void){
     return v;
 }
 /* 0 = changed and read back; negative = refused or not accepted. */
+static inline int ehci_change(uint32_t mask,uint32_t value);
 static inline int ehci_set_itc(unsigned itc){
     if(itc!=1&&itc!=2&&itc!=4&&itc!=8)return -1;
+    return ehci_change(0x00ff0000u,(uint32_t)itc<<16);
+}
+static inline int ehci_change(uint32_t mask,uint32_t value){
     if(!ehci_look().sane)return -2;
     for(int i=0;i<1000;i++){
         uint32_t level;EHCI_LOCK(level);
         uint32_t cmd=EHCI_READ(EHCI_CMD),sts=EHCI_READ(EHCI_STS);
         /* Skip moments when IOS is mid-change: doorbell or reset set, or a schedule bit that has not settled. */
         bool quiet=(cmd&1)&&!(cmd&0x42u)&&!!(cmd&0x20u)==!!(sts&0x8000u)&&!!(cmd&0x10u)==!!(sts&0x4000u);
-        if(quiet)EHCI_WRITE(EHCI_CMD,(cmd&~0x00ff0000u)|(uint32_t)itc<<16);
+        if(quiet)EHCI_WRITE(EHCI_CMD,(cmd&~mask)|value);
         EHCI_UNLOCK(level);
-        if(quiet)return EHCI_ITC(EHCI_READ(EHCI_CMD))==itc?0:-3;
+        if(quiet)return (EHCI_READ(EHCI_CMD)&mask)==value?0:-3;
     }
     return -4;
 }

@@ -1,8 +1,8 @@
 # Wii Turbo FTP — Project 80
 
-Transfer files between your computer and your Wii’s SD card or USB drive over **wired Ethernet**. Leave the drive plugged into the Wii. In testing, USB transfers averaged **11.39 MB/s to the Wii** and **11.73 MB/s to the PC**.
+Transfer files between your computer and your Wii’s SD card or USB drive over **wired Ethernet**. Leave the drive plugged into the Wii. In testing, a 2.1 GB file averaged **11.81 MB/s to the Wii’s USB drive** and **11.84 MB/s back to the PC**.
 
-**[Download Wii Turbo FTP v1.2 for the Homebrew Channel](https://github.com/soapdishbandit/wii-turbo-ftp/releases/download/v1.2/Wii-Turbo-FTP-1.2-HBC.zip)** · [Latest release and checksums](https://github.com/soapdishbandit/wii-turbo-ftp/releases/latest) · [Buy me a coffee](https://buymeacoffee.com/soapdishbandit)
+**[Download Wii Turbo FTP v1.3 for the Homebrew Channel](https://github.com/soapdishbandit/wii-turbo-ftp/releases/download/v1.3/Wii-Turbo-FTP-1.3-HBC.zip)** · [Latest release and checksums](https://github.com/soapdishbandit/wii-turbo-ftp/releases/latest) · [Buy me a coffee](https://buymeacoffee.com/soapdishbandit)
 
 [Setup](#setup) · [FTP settings](#ftp-settings) · [Troubleshooting](#troubleshooting) · [Benchmarks](#benchmarks)
 
@@ -21,7 +21,7 @@ Transfer files between your computer and your Wii’s SD card or USB drive over 
 
 ### First install
 
-1. Connect the Wii’s USB Ethernet adapter. In **Wii Settings → Internet → Connection Settings**, select the wired connection and run a successful connection test.
+1. Connect the Wii’s USB Ethernet adapter. In **Wii Settings → Internet → Connection Settings**, select the wired connection and run a successful connection test. If you set a manual IP address there, Wii Turbo FTP uses it. Otherwise it asks your router for one.
 2. Extract the **HBC ZIP** linked above to the root of your SD card. Check that you have `SD:/apps/skynet-turbo-ftp-v02/boot.dol`.
 3. In that same folder, copy `clients.example.txt` and name the copy `clients.txt`.
 4. Open `clients.txt` and replace `192.0.2.10` with **your computer’s local IPv4 address**. Save the file. You can list up to 16 trusted computers, one address per line. Wildcards aren’t supported.
@@ -50,41 +50,53 @@ Choose the Wii’s SD card or USB drive in your FTP client. **Upload** sends fil
 |---|---|
 | FTP is disabled or the PC can’t connect | Check that the file is named `clients.txt`, not `clients.txt.txt`. An empty, missing or invalid file disables FTP. Confirm the PC’s current IPv4 address is listed. |
 | Automatic handoff fails | Select one wired connection in Wii Settings and run its connection test again. Since v1.0.1, no second connection is required. |
-| The Wii doesn’t get an IP address | Check the cable, adapter and router’s DHCP service. v1.2 includes a fix for AX88772B/C adapters with USB ID `0b95:772b`. |
+| The Wii doesn’t get an IP address | Check the cable, adapter and router’s DHCP service. If you set a manual IP address in Wii Settings, check that it fits your network. v1.2 and later include a fix for AX88772B/C adapters with USB ID `0b95:772b`. |
+| The Ethernet link drops | Wait about 15 seconds. Since v1.3, the app restarts the adapter’s connection by itself. If it keeps happening, try another cable or switch port. |
 | The USB drive disconnects or won’t mount | Check drive power first. The Wii may struggle to power both the drive and adapter. Use a self-powered drive or a suitable external supply that won’t feed power back into the Wii. An unpowered splitter adds no power. |
 | A drive or shutdown error appears | Stop transfers and check `error-log.txt` next to `clients.txt` on the SD card. Restart the Wii after a shutdown warning. |
 
-The **Apple A1277** (ASIX AX88772, `0b95:7720`) is the adapter tested for this release. Other adapters, including the official Wii LAN adapter, and SD-only setups need more testing. [Report a problem or share your results](https://github.com/soapdishbandit/wii-turbo-ftp/issues) with your adapter model, storage type and app version. Review any logs for private information before posting.
+The **Apple A1277** (ASIX AX88772, `0b95:7720`) is the adapter tested for this release. wei134102 confirmed that v1.2 works with an **AX88772B/C** adapter (`0b95:772b`) and an SD card. Other adapters, including the official Wii LAN adapter, need more testing. [Report a problem or share your results](https://github.com/soapdishbandit/wii-turbo-ftp/issues) with your adapter model, storage type and app version. Review any logs for private information before posting.
 
-## What changed in v1.2
+## What changed in v1.3
 
-- Faster uploads to USB drives and a fix for pauses during large downloads.
-- More time for sleeping drives to wake up, with one retry after a failed drive command.
-- Better drive error reporting and clearer messages when the Wii can’t obtain an IP address.
+- Faster uploads to USB drives, now about as fast as downloads.
+- Small files take about half the time, without random quarter-second freezes.
+- The app reconnects by itself if the Ethernet link drops.
+- A manual IP address from Wii Settings is used if you set one.
+- Clearer transfer labels, such as `PC -> Wii USB`, and sizes in MB and GB.
 
-[Read the full v1.2 release notes](https://github.com/soapdishbandit/wii-turbo-ftp/releases/tag/v1.2)
+[Read the full v1.3 release notes](https://github.com/soapdishbandit/wii-turbo-ftp/releases/tag/v1.3)
 
 ## Benchmarks
 
-Average speeds in **MB/s** for complete 256 MiB transfers, including startup and completion time.
+Average speeds in **MB/s** for complete 268 MB transfers, including startup and completion time.
 
-| Direction | v1.1.0 | v1.2 |
+| Direction | v1.2 | v1.3 |
 |---|---:|---:|
-| PC → Wii USB drive | 10.54 | **11.39** |
-| Wii USB drive → PC | 11.72 | **11.73** |
-| PC → Wii SD card | 8.48 | **8.55** |
+| PC → Wii USB drive | 11.39 | **11.67** |
+| Wii USB drive → PC | 11.73 | **11.72** |
+| PC → Wii SD card | 8.55 | **8.48** |
 | Wii SD card → PC | 11.73 | **11.73** |
 
-A separate **2,000 MiB** file uploaded to the USB drive at **11.45 MB/s** and downloaded at **11.85 MB/s** in one round trip. Every benchmark file matched on readback.
+A separate **2.1 GB** file uploaded to the USB drive at **11.81 MB/s** and downloaded at **11.84 MB/s** in one round trip. The most 100 Mbps Ethernet can carry is about 11.87 MB/s. Every benchmark file matched on readback.
 
-I tested on one original Wii running IOS58 with an Apple A1277, a FAT32 USB hard drive with supplemental power, a FAT32 SD card and a wired Linux PC. The v1.2 figures average three USB runs and two SD runs per direction on December 29, 2026. The v1.1.0 results are from December 27. Your hardware may give different results.
+Average time in **milliseconds** for each 20 KB file.
+
+| Direction | Before | v1.3 |
+|---|---:|---:|
+| PC → Wii USB drive | 99 | **48** |
+| Wii USB drive → PC | 35 | **14** |
+| PC → Wii SD card | 72 | **33** |
+| Wii SD card → PC | 37 | **19** |
+
+I tested on one original Wii running IOS58 with an Apple A1277, a FAT32 USB hard drive with supplemental power, a FAT32 SD card and a wired Linux PC. The v1.3 speeds average three runs per direction on December 29, 2026. The v1.2 speeds, from the same day, average three USB runs and two SD runs. Small-file times average 120 files for v1.3 and 40 for “before,” a test build that handled small files the way v1.2 does. Your hardware may give different results.
 
 <details>
 <summary>Performance tips and how it works</summary>
 
 Check that the adapter negotiated 100 Mbps full duplex. If your switch supports IEEE 802.3x flow control, you can try enabling it on the relevant ports. It’s optional.
 
-Wii Turbo FTP uses a direct ASIX USB Ethernet driver, lwIP, buffered storage and two queued sends for downloads. It temporarily changes the Wii’s active network configuration and uses faster USB controller timing during USB drive transfers. It restores the original settings on exit without writing permanent network profiles.
+Wii Turbo FTP uses a direct ASIX USB Ethernet driver, lwIP, buffered storage and two queued sends for downloads. It temporarily changes the Wii’s active network configuration and uses faster USB controller timing during USB drive transfers. During uploads to a USB drive, it also stops the adapter from asking your switch to pause. If nothing arrives for 3 ms after a send, it asks the PC for one tiny reply, which frees packets that some adapters hold back. It restores the original settings on exit without writing permanent network profiles.
 
 Clients can send `SITE XSIZE` followed by the expected byte count before an upload to enable percentage and time estimates. Leave experimental tuning commands for controlled testing.
 
@@ -108,12 +120,13 @@ For source builds, see [Build instructions](BUILD.md) and the [release checklist
 
 - **Jeremy B. (soapdishbandit)** created and maintains the project, directed development and tested it on original hardware.
 - **ChatGPT (OpenAI)** assisted with implementation, debugging, optimization, build scripts and documentation.
-- **Claude (Anthropic)** assisted with the v1.0.1 network handoff, v1.1.0 and v1.2 performance improvements, USB drive fixes and tests.
+- **Claude (Anthropic)** assisted with the v1.0.1 network handoff, v1.1.0 to v1.3 performance improvements, USB drive and connection fixes and tests.
 
 Development relied heavily on AI assistance. Hardware testing doesn’t replace independent source review.
 
 - Mitchell Vizensky (hotdog-face): original [libwiieth](https://github.com/hotdog-face/libwiieth) and WIIZARD project, which provided the Ethernet driver and networking foundation.
-- wei134102: AX88772B/C receive fix and clearer IP address timeout ([pull request #2](https://github.com/soapdishbandit/wii-turbo-ftp/pull/2)).
+- wei134102: AX88772B/C receive fix and clearer IP address timeout ([pull request #2](https://github.com/soapdishbandit/wii-turbo-ftp/pull/2)), and testing v1.2 on that adapter.
+- SugoiEndeavor (GBAtemp): suggested using the manual IP address from Wii Settings.
 - Extrems and libogc2 contributors, including Sven Peter, Michael Wiedenbauer (shagkur), Dave Murphy (WinterMute), tueidj, rodries and Tantric: underlying libraries and original USB mass-storage implementation. Modified storage driver retains its original notice.
 - lwIP contributors: TCP/IP stack.
 - devkitPro contributors: development toolchain.
