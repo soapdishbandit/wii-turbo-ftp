@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <app version="1">
-  <name>Wii Turbo FTP</name>
+  <name>Wii Turbo FTP (test)</name>
   <coder>soapdishbandit</coder>
-  <version>1.4</version>
+  <version>1.5-test1</version>
   <release_date>20261229000000</release_date>
   <short_description>High-speed wired FTP for Wii</short_description>
   <long_description>Fast wired file transfers between your PC and Wii.

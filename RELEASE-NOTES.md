@@ -1,3 +1,26 @@
+# Wii Turbo FTP v1.5 test 1
+
+**A test version for USB drives that v1.4 doesn't recognize.** If v1.4 works for you, there's no need to install this.
+
+## What's different from v1.4
+- **Keeps looking for your USB drive.** v1.4 checked once at startup. This version keeps trying for up to 20 seconds if a drive is connected, or about 3 seconds if it doesn't see one. Press B to skip.
+- **Opens more FAT32 drives.** It can now open FAT32 inside a "logical" partition.
+- **Says what's wrong.** Instead of only "UNAVAILABLE", it shows a reason such as `NTFS; needs FAT32`, `drive not responding` or `no drive found`. If it saw a drive it couldn't use, the details go in `error-log.txt`.
+- **IP address on the opening screen.** It shows the last address your Wii used. The first launch won't have one yet.
+
+## What's been tested
+- One original Wii (IOS58) with an Apple A1277 adapter, a FAT32 USB hard drive and a FAT32 SD card: 67 MB files copied both ways to USB and SD, and every file matched. The "no drive found" message and the opening screen address work too.
+- **Not tested on real hardware yet:** a drive that v1.4 couldn't open. That's what this test is for.
+
+## How to try it
+1. Extract the ZIP to the root of your SD card. It goes in its own folder, `apps/wii-turbo-ftp-15-test1`, so v1.4 stays installed. It uses the `clients.txt` you already have in `apps/skynet-turbo-ftp-v02`.
+2. Open **Wii Turbo FTP (test)** in the Homebrew Channel and press A.
+3. If your drive still isn't available, please post what the USB storage line says, and `error-log.txt` from `apps/skynet-turbo-ftp-v02` on your SD card. Check it for anything private first.
+
+To remove it, delete `apps/wii-turbo-ftp-15-test1`.
+
+---
+
 # Wii Turbo FTP v1.4
 
 **SD card uploads are about 30% faster, and the app can start with no connection selected in Wii Settings.**

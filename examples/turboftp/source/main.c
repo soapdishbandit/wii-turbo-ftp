@@ -36,10 +36,12 @@
 #define FATMAX UINT64_C(4294967295)
 static volatile int stopping;
 #ifndef TURBO_VERSION
-#define TURBO_VERSION "1.4"
+#define TURBO_VERSION "1.5-test1"
 #endif
 static int sd_ok, usb_ok;
 #include "problem_log.h"
+#include "fs_ident.h"
+static char usb_why[64];
 static unsigned int ip;
 static char ipstr[16];
 static unsigned char transfer_buf[BUFSIZE] __attribute__((aligned(32)));
@@ -236,7 +238,7 @@ static void refresh_sd_space(void){
 }
 static void dash_volume(unsigned row,const char *label,bool mounted,bool valid,u64 bytes){
     if(ram_lab){dash_line(row,"  %-14s NOT MOUNTED (RAM ONLY)",label);return;}
-    if(!mounted){dash_line(row,"  %-14s " UI_YELLOW "UNAVAILABLE" UI_WHITE,label);return;}
+    if(!mounted){bool why=row==4&&*usb_why;dash_line(row,"  %-14s " UI_YELLOW "UNAVAILABLE" UI_WHITE "%s%s",label,why?" | ":"",why?usb_why:"");return;}
     if(valid)dash_line(row,"  %-14s " UI_GREEN "READY" UI_WHITE " | %s free",label,amount((char[24]){0},bytes));
     else dash_line(row,"  %-14s " UI_GREEN "READY" UI_WHITE " | Free space unknown",label);
 }
@@ -1434,10 +1436,10 @@ static void geo(DISC_INTERFACE *d){
     d->sectorsPerBlock=__io_usbstorage.sectorsPerBlock;
 }
 static bool trace_start(DISC_INTERFACE *d){
-    bool ok=__io_usbstorage.startup(&__io_usbstorage);geo(d);if(ui_debug||!ok)printf("  USB %s: %s, sector %u\n",__func__,ok?"OK":"FAIL",d->bytesPerSector);return ok;
+    bool ok=__io_usbstorage.startup(&__io_usbstorage);geo(d);if(ui_debug)printf("  USB %s: %s, sector %u\n",__func__,ok?"OK":"FAIL",d->bytesPerSector);return ok;
 }
 static bool trace_insert(DISC_INTERFACE *d){
-    bool ok=__io_usbstorage.isInserted(&__io_usbstorage);geo(d);if(ui_debug||!ok)printf("  USB %s: %s, sector %u\n",__func__,ok?"OK":"FAIL",d->bytesPerSector);return ok;
+    bool ok=__io_usbstorage.isInserted(&__io_usbstorage);geo(d);if(ui_debug)printf("  USB %s: %s, sector %u\n",__func__,ok?"OK":"FAIL",d->bytesPerSector);return ok;
 }
 static bool trace_read(DISC_INTERFACE *d,sec_t lba,sec_t count,void *buf){
     u64 t=gettime();bool ok=ra_read(&__io_usbstorage,lba,count,buf)||__io_usbstorage.readSectors(&__io_usbstorage,lba,count,buf);
@@ -1464,10 +1466,50 @@ static bool trace_write(DISC_INTERFACE *d,sec_t lba,sec_t count,const void *buf)
 static bool trace_flush(DISC_INTERFACE *d){u64 t=gettime();bool ok=__io_usbstorage.flush(&__io_usbstorage);fs_prof.flush_us+=ticks_to_microsecs(gettime()-t);++fs_prof.flushes;return ok;}
 static bool trace_shutdown(DISC_INTERFACE *d){return __io_usbstorage.shutdown(&__io_usbstorage);}
 static bool trace_erase(DISC_INTERFACE *d,sec_t a,sec_t n){return false;}
+extern unsigned turbo_usb_scan(char *,int);
+static int usb_sector(void *ctx,uint64_t lba,uint8_t *buf){return __io_usbstorage.readSectors(&__io_usbstorage,lba,1,buf);}
+/* Drives may need time to spin up, so keep looking: 20 s if one is connected, 3 s if none is seen. */
+static bool usb_find(void){
+    static u8 sector[4096] __attribute__((aligned(32)));
+    char found[40],scan[160]="";fs_fat fat={0};unsigned count=0,tries=0;bool skip=false;u64 start=gettime();
+    for(;;){
+        /* Second look at the exact place, for FAT32 volumes that the library does not find by itself. */
+        if(fatMount("usb",&traced,0,256,8)||(fat.found&&fat.start&&fatMount("usb",&traced,(sec_t)fat.start,256,8))){usb_why[0]=0;if(tries)turbo_problem("USB drive ready after %u s",(unsigned)ticks_to_secs(gettime()-start));return true;}
+        bool here=__io_usbstorage.startup(&__io_usbstorage)&&__io_usbstorage.isInserted(&__io_usbstorage),read=false;
+        count=turbo_usb_scan(scan,sizeof scan);
+        if(here){count=count?count:1;read=fs_ident(usb_sector,NULL,sector,__io_usbstorage.bytesPerSector,found,sizeof found,&fat);__io_usbstorage.shutdown(&__io_usbstorage);}
+        ++tries;
+        unsigned secs=(unsigned)ticks_to_secs(gettime()-start);
+        bool fat=read&&strstr(found,"FAT32");
+        if(read&&!fat)snprintf(usb_why,sizeof usb_why,"%s; needs FAT32",found);
+        else if(fat)snprintf(usb_why,sizeof usb_why,"%s, could not be opened",found);
+        else strcpy(usb_why,count?"drive not responding":"no drive found");
+        if(skip||(read&&(!fat||tries>=3))||secs>=(count?20:3))break;
+        if(tries==1)printf("        Looking for a USB drive... B: skip\n");
+        for(int i=0;i<30&&!skip;i++){WPAD_ScanPads();PAD_ScanPads();skip=(WPAD_ButtonsDown(0)&WPAD_BUTTON_B)||(PAD_ButtonsDown(0)&PAD_BUTTON_B);VIDEO_WaitVSync();}
+    }
+    printf("  USB storage: " UI_YELLOW "%s" UI_WHITE "\n",usb_why);
+    if(count){turbo_problem("USB drive not usable: %s, %u tries",usb_why,tries);turbo_problem("USB %s",scan);if(fat.found)turbo_problem("FAT32 %s",fat.detail);}
+    return false;
+}
+/* The Wii only gets its address after A is pressed, so the opening screen shows the one from last time. */
+#define ADDRESS_FILE "sd:/apps/skynet-turbo-ftp-v02/last-address.txt"
+static bool address_read(char out[16]){
+    FILE *f=fopen(ADDRESS_FILE,"r");if(!f)return false;
+    char line[32]="",x;unsigned a,b,c,d;bool ok=fgets(line,sizeof line,f)&&sscanf(line,"%u.%u.%u.%u %c",&a,&b,&c,&d,&x)==4&&a<256&&b<256&&c<256&&d<256;
+    fclose(f);if(ok)snprintf(out,16,"%u.%u.%u.%u",a&255,b&255,c&255,d&255);
+    return ok;
+}
+static void address_save(void){
+    char old[16];if(!sd_ok||(address_read(old)&&!strcmp(old,ipstr)))return;
+    FILE *f=fopen(ADDRESS_FILE,"w");if(!f)return;
+    fprintf(f,"%s\n",ipstr);fclose(f);
+}
 int main(void){
     video_init();WPAD_Init();PAD_Init();problem_init();
     printf("\n  ================================\n  " UI_GREEN "WII TURBO FTP" UI_WHITE "\n  v" TURBO_VERSION "\n  ================================\n");
     printf("  A: Start FTP   B: Debug options\n  HOME: Exit\n");
+    if(fatMountSimple("sd",&__io_wiisd)){char last[16];if(address_read(last))printf("\n  Last IP address: " UI_GREEN "%s" UI_WHITE "\n",last);fatUnmount("sd");}
     for(;;){
         WPAD_ScanPads();PAD_ScanPads();
         u32 w=WPAD_ButtonsDown(0),g=PAD_ButtonsDown(0);
@@ -1494,9 +1536,8 @@ int main(void){
     traced.startup=trace_start;traced.isInserted=trace_insert;traced.readSectors=trace_read;
     traced.writeSectors=trace_write;traced.eraseSectors=trace_erase;traced.flush=trace_flush;traced.shutdown=trace_shutdown;
     printf("  [2/4] Mounting and checking USB storage...\n");
-    usb_ok=ram_lab?false:fatMount("usb",&traced,0,256,8);
+    usb_ok=ram_lab?false:usb_find();
     if(ram_lab)printf("  HDD deliberately not mounted.\n");
-    if(!ram_lab&&(ui_debug||!usb_ok))printf("  USB HDD: %s\n",usb_ok?"mounted":UI_RED "mount failed" UI_WHITE);
     /* Public candidate: no game-specific disk warmup. */
     if(usb_ok){printf("        Checking available USB space...\n");refresh_space();}
     printf("  [3/4] Mounting SD card...\n");
@@ -1547,7 +1588,7 @@ int main(void){
     }
     else{
         snprintf(ipstr,sizeof ipstr,"%u.%u.%u.%u",ip>>24,(ip>>16)&255,(ip>>8)&255,ip&255);
-        if(!ram_lab)tick_begin();
+        if(!ram_lab){address_save();tick_begin();}
         lwp_t t;if(LWP_CreateThread(&t,ftp_thread,NULL,NULL,48*1024,50)==0){
             u64 last_sample=0;
             while(!quit_pressed()){if(ticks_to_microsecs(gettime()-last_sample)>=1000000u){last_sample=gettime();usb_timeline_poll();tick_check();}VIDEO_WaitVSync();}
