@@ -33,6 +33,11 @@ static inline uint8_t *ncd_profile(uint8_t *cfg,unsigned i){return cfg+8+NCD_PRO
 static inline enum ncd_result ncd_make_plan(const uint8_t *now,uint8_t *next,enum ncd_mode mode,uint64_t seed,ncd_plan *p){
     unsigned selected=0,wifi=0,source=0,target=0;
     p->from=p->to=0;p->why="";
+    /* Already disconnected: do not hand off or write a temporary profile. */
+    if(now[NCD_IF]==0&&mode==NCD_NONE){
+        for(unsigned i=0;i<3;i++)if(now[8+NCD_PROFILE*i]&NCD_SELECTED){p->why="No interface but a connection is selected.";return NCD_REFUSED;}
+        return NCD_NOOP;
+    }
     if(now[NCD_IF]!=1&&now[NCD_IF]!=2){p->why="No active connection in Wii Settings.";return NCD_REFUSED;}
     for(unsigned i=0;i<3;i++){
         uint8_t f=now[8+NCD_PROFILE*i];

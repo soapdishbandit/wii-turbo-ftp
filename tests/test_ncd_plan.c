@@ -56,12 +56,22 @@ int main(void){
     set(2,WIFI,WIRED,WIFI);assert(go(NCD_PLACEHOLDER)==NCD_SWITCH&&p.to==3);
     /* Refuse anything ambiguous in every mode. */
     for(int m=0;m<3;m++){
-        set(0,0,0,0);assert(go(m)==NCD_REFUSED);
+        set(0,0,0,0);assert(go(m)==(m==NCD_NONE?NCD_NOOP:NCD_REFUSED));
+        set(0,WIRED,0,0);assert(go(m)==NCD_REFUSED);
+        set(3,0,0,0);assert(go(m)==NCD_REFUSED);
         set(2,WIRED,WIRED,WIFI);assert(go(m)==NCD_REFUSED);
         set(2,WIRED&127,WIFI,0);assert(go(m)==NCD_REFUSED);
         set(2,WIRED&~32,WIFI,0);assert(go(m)==NCD_REFUSED);
         set(1,WIRED,WIFI,0);assert(go(m)==NCD_REFUSED);
         set(2,WIFI_SEL,0,0);assert(go(m)==NCD_REFUSED);
+    }
+    /* No selected connection: leave the proposal and current bytes untouched. */
+    set(0,0,0,0);want=a;memset(&n,0x5a,sizeof n);config sentinel=n;
+    assert(go(NCD_NONE)==NCD_NOOP&&p.from==0&&p.to==0&&!memcmp(&a,&want,sizeof a)&&!memcmp(&n,&sentinel,sizeof n));
+    set(0,WIFI,WIRED&127,0);assert(go(NCD_NONE)==NCD_NOOP);
+    for(unsigned mask=1;mask<8;mask++){
+        set(0,(mask&1)?NCD_SELECTED:0,(mask&2)?NCD_SELECTED:0,(mask&4)?NCD_SELECTED:0);
+        assert(go(NCD_NONE)==NCD_REFUSED);
     }
     puts("PASS: ncd_plan");return 0;
 }
