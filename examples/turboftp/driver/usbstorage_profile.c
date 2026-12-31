@@ -1243,6 +1243,15 @@ static bool __usbstorage_Startup(DISC_INTERFACE *disc)
 	return true;
 }
 
+/* Last look for a drive, so the app can say what went wrong. */
+static struct {s32 list,open,lun;u8 count,seen;u16 vid,pid;} usb_scan;
+unsigned turbo_usb_scan(char *out,int size)
+{
+	snprintf(out,size,"list=%d usb=%u drives=%u last=%04x:%04x open=%d lun=%d",(int)usb_scan.list,usb_scan.seen,usb_scan.count,usb_scan.vid,usb_scan.pid,(int)usb_scan.open,(int)usb_scan.lun);
+	int n=strlen(out);
+	if (__usbfd.sector_size && __mounted) snprintf(out+n,size-n," sector=%u size=%lluMB lun=%u/%u",(unsigned)__usbfd.sector_size[__lun],(unsigned long long)(__usbfd.n_sectors[__lun]*__usbfd.sector_size[__lun]/1000000),__lun,(unsigned)__usbfd.max_lun);
+	return usb_scan.count;
+}
 static bool __usbstorage_IsInserted(DISC_INTERFACE *disc)
 {
 	usb_device_entry *buffer;
@@ -1274,7 +1283,8 @@ static bool __usbstorage_IsInserted(DISC_INTERFACE *disc)
 
 	memset(buffer, 0, DEVLIST_MAXSIZE * sizeof(usb_device_entry));
 
-	if (USB_GetDeviceList(buffer, DEVLIST_MAXSIZE, USB_CLASS_MASS_STORAGE, &device_count) < 0)
+	memset(&usb_scan,0,sizeof usb_scan);device_count=0;
+	if ((usb_scan.list=USB_GetDeviceList(buffer, DEVLIST_MAXSIZE, USB_CLASS_MASS_STORAGE, &device_count)) < 0)
 	{
 		if (__vid != 0 || __pid != 0)
 			USBStorage_Close(&__usbfd);
@@ -1311,12 +1321,16 @@ static bool __usbstorage_IsInserted(DISC_INTERFACE *disc)
 		if (vid == 0x0b95 && pid == 0x7720) // USB LAN
 			continue;
 
-		if (USBStorage_Open(&__usbfd, buffer[i].device_id, vid, pid) < 0)
+		/* The list also has network adapters and other USB devices: count only what has a storage interface. */
+		s32 opened=USBStorage_Open(&__usbfd, buffer[i].device_id, vid, pid);
+		++usb_scan.seen;
+		if (opened != USBSTORAGE_ENOINTERFACE) {++usb_scan.count;usb_scan.vid=vid;usb_scan.pid=pid;usb_scan.open=opened;}
+		if (opened < 0)
 			continue;
 
 		maxLun = USBStorage_GetMaxLUN(&__usbfd);
 		for (j = 0; j < maxLun; j++) {
-			retval = USBStorage_MountLUN(&__usbfd, j);
+			retval = usb_scan.lun = USBStorage_MountLUN(&__usbfd, j);
 
 			if (retval == INVALID_LUN)
 				continue;

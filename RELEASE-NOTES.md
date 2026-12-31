@@ -1,3 +1,31 @@
+# Wii Turbo FTP v1.5
+
+**USB drives are found more reliably, and the opening screen shows your Wii's last IP address.**
+
+## What's new
+- **Better USB drive detection.** v1.4 looked for a USB drive only once at startup, so it could miss one that other apps found. The app now keeps looking for up to 20 seconds if a drive is connected, or about 3 seconds if it doesn't see one. Press B to skip the wait. Reported by slaan1974 in [issue #6](https://github.com/soapdishbandit/wii-turbo-ftp/issues/6), who confirmed that his 2 TB SanDisk SSD is now found.
+- **Opens more FAT32 drives.** FAT32 inside a "logical" partition can now be opened.
+- **Says what's wrong with a drive.** Instead of only "UNAVAILABLE", the screen shows a reason such as `NTFS; needs FAT32`, `drive not responding` or `no drive found`. If the app saw a drive it couldn't use, it saves the details in `error-log.txt`.
+- **IP address on the opening screen.** It shows the last address your Wii used, starting with the second launch. Suggested by slaan1974 in [issue #5](https://github.com/soapdishbandit/wii-turbo-ftp/issues/5).
+
+## Benchmarks
+Nothing changed in how files are transferred, so the [v1.4 benchmarks](https://github.com/soapdishbandit/wii-turbo-ftp/releases/tag/v1.4) still apply: up to 11.8 MB/s to USB, 11.3 MB/s to SD and 11.8 MB/s back to the PC. In a quick check on our Wii, 67 MB files copied both ways to USB and SD, and every file matched.
+
+## Also good to know
+- Tested on one original Wii (IOS58) with an Apple A1277 adapter, a FAT32 USB hard drive with extra power and a FAT32 SD card. slaan1974 tested startup and drive detection with a Ugreen adapter and his SSD.
+- The logical partition support was only checked with simulated drives on a PC, not with a real one.
+- "Ethernet shutdown incomplete" can still appear on exit after the adapter has dropped off USB. Restart the Wii if you see it, and send us your `error-log.txt`.
+- A USB hard drive with its own power, or extra power, is still recommended.
+
+## Install or update
+Extract the ZIP to the root of your SD card. **Updating:** let it replace the existing files; your `clients.txt` is kept. **New install:** in `apps/skynet-turbo-ftp-v02`, copy `clients.example.txt` to `clients.txt` and put in your PC's IP address. No Wi-Fi setup is needed. **Tried the test version?** You can delete `apps/wii-turbo-ftp-15-test1`.
+
+Use it on a trusted home network only: FTP isn't encrypted, and access is limited by IP address, not by password. Keep backups.
+
+AI-assisted: Jeremy B. (soapdishbandit) directed the project and tested on real hardware. Claude (Anthropic) wrote the 1.5 changes; ChatGPT (OpenAI) did the 1.0.0 work. Based on libwiieth by Mitchell Vizensky, with lwIP and libogc2.
+
+---
+
 # Wii Turbo FTP v1.4
 
 **SD card uploads are about 30% faster, and the app can start with no connection selected in Wii Settings.**
