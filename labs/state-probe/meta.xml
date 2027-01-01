@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<app version="1">
+  <name>Wii State Probe</name>
+  <coder>soapdishbandit</coder>
+  <version>0.1</version>
+  <short_description>Read-only USB and network state log</short_description>
+  <long_description>Experimental. Reads USB timing, network settings and, if you ask, Ethernet adapter registers, and logs them to the SD card.
+
+Changes no settings, writes no NAND and reloads no IOS.
+Returns to the loader by itself. Press RESET when asked to read the adapter.</long_description>
+  <ahb_access/>
+</app>
